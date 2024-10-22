@@ -236,7 +236,21 @@ wait_for_scheduled_free(struct multi_compositor *mc)
 	os_mutex_lock(&mc->slot_lock);
 	slot_move_and_clear_locked(mc, &mc->scheduled, &mc->progress);
 	os_mutex_unlock(&mc->slot_lock);
+
+	bool done = true;
+	for (int k = 0; k < MULTI_MAX_CLIENTS && done; ++k) {
+		struct multi_compositor *m = mc->msc->clients[k];
+		if (m == NULL || !m->state.session_active)
+			continue;
+		os_mutex_lock(&m->slot_lock);
+		if (!time_is_within_half_ms(m->scheduled.data.display_time_ns, m->slot_next_frame_display))
+			done = false;
+		os_mutex_unlock(&m->slot_lock);
+	}
 	os_mutex_unlock(&mc->msc->list_and_timing_lock);
+
+	if (done)
+		os_cond_signal(&mc->msc->wake_cond);
 }
 
 static void *

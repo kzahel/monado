@@ -29,6 +29,7 @@ struct client_metal_compositor
 	struct xrt_compositor_metal base;
 	struct xrt_compositor_native *xcn;
 	id<MTLDevice> device;
+	id<MTLCommandQueue> queue;
 };
 
 static inline struct client_metal_swapchain *
@@ -416,9 +417,25 @@ client_metal_compositor_layer_passthrough(struct xrt_compositor *xc,
 	return xrt_comp_layer_passthrough(to_native_compositor(xc), xdev, data);
 }
 
+static void
+wait_until_scheduled(struct client_metal_compositor *c)
+{
+	if (c->queue == nil) {
+		return;
+	}
+
+	// Schedule prior IOSurface writes before handing the frame to the server.
+	@autoreleasepool {
+		id<MTLCommandBuffer> cb = [c->queue commandBuffer];
+		[cb commit];
+		[cb waitUntilScheduled];
+	}
+}
+
 static xrt_result_t
 client_metal_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handle_t sync_handle)
 {
+	wait_until_scheduled(client_metal_compositor(xc));
 	return xrt_comp_layer_commit(to_native_compositor(xc), sync_handle);
 }
 
@@ -427,6 +444,7 @@ client_metal_compositor_layer_commit_with_semaphore(struct xrt_compositor *xc,
                                                     struct xrt_compositor_semaphore *xcsem,
                                                     uint64_t value)
 {
+	wait_until_scheduled(client_metal_compositor(xc));
 	return xrt_comp_layer_commit_with_semaphore(to_native_compositor(xc), xcsem, value);
 }
 
@@ -487,14 +505,13 @@ static void
 client_metal_compositor_destroy(struct xrt_compositor *xc)
 {
 	struct client_metal_compositor *c = client_metal_compositor(xc);
+	[c->queue release];
 	free(c);
 }
 
 struct xrt_compositor_metal *
 client_metal_compositor_create(struct xrt_compositor_native *xcn, void *metal_device, void *command_queue)
 {
-	(void)command_queue;
-
 	if (xcn == NULL || metal_device == NULL) {
 		return NULL;
 	}
@@ -506,6 +523,7 @@ client_metal_compositor_create(struct xrt_compositor_native *xcn, void *metal_de
 
 	c->xcn = xcn;
 	c->device = (__bridge id<MTLDevice>)metal_device;
+	c->queue = [(__bridge id<MTLCommandQueue>)command_queue retain];
 
 	c->base.base.get_swapchain_create_properties = client_metal_compositor_get_swapchain_create_properties;
 	c->base.base.create_swapchain = client_metal_compositor_create_swapchain;

@@ -86,9 +86,7 @@ oxr_session_populate_vk(struct oxr_logger *log,
 	bool image_format_list_enabled =
 	    sys->inst->extensions.KHR_vulkan_enable || sess->sys->vk.image_format_list_enabled;
 #ifdef XRT_OS_OSX
-#ifdef XRT_OS_OSX
 	bool metal_objects_enabled = sess->sys->vk.metal_objects_enabled;
-#endif
 #endif
 	bool debug_utils_enabled = false;
 	bool renderdoc_enabled = false;

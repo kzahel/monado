@@ -273,6 +273,7 @@ client_loop(volatile struct ipc_client_state *ics)
 	while (ipc_server_client_thread_is_running(ics->server, it)) {
 		const int half_a_second_ms = 500;
 		int ret = 0;
+		bool disconnected = false;
 
 		// On temporary failures retry.
 		do {
@@ -283,19 +284,15 @@ client_loop(volatile struct ipc_client_state *ics)
 			    .revents = 0,
 			};
 			ret = poll(&event, 1, half_a_second_ms);
-			if (ret > 0 && (event.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
-				break;
-			}
+			disconnected = ret > 0 && (event.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
 			if (ret > 0 && (event.revents & POLLIN) == 0) {
-				continue;
+				ret = 0;
 			}
 #else
 			struct epoll_event event = XRT_STRUCT_INIT;
 			// We use epoll here to be able to timeout.
 			ret = epoll_wait(wait_handle, &event, 1, half_a_second_ms);
-			if (ret > 0 && (event.events & EPOLLHUP) != 0) {
-				break;
-			}
+			disconnected = ret > 0 && (event.events & EPOLLHUP) != 0;
 #endif
 		} while (ret == -1 && errno == EINTR);
 
@@ -304,14 +301,22 @@ client_loop(volatile struct ipc_client_state *ics)
 			break;
 		}
 
+		if (disconnected) {
+			break;
+		}
+
 		// Timed out, loop again.
 		if (ret == 0) {
 			continue;
 		}
 
-		// Peek the first 4 bytes to get the command type
 		enum ipc_command cmd;
+#ifdef XRT_OS_OSX
+		// With SOCK_STREAM the command and its payload can arrive separately.
+		ssize_t len = recv(ics->imc.ipc_handle, &cmd, sizeof(cmd), MSG_WAITALL);
+#else
 		ssize_t len = recv(ics->imc.ipc_handle, &cmd, sizeof(cmd), MSG_PEEK);
+#endif
 		if (len == 0) {
 			IPC_INFO(ics->server, "Client disconnected.");
 			break;
@@ -336,8 +341,15 @@ client_loop(volatile struct ipc_client_state *ics)
 		// Read the whole command now that we know its size
 		uint8_t buf[IPC_BUF_SIZE] = {0};
 
+#ifdef XRT_OS_OSX
+		memcpy(buf, &cmd, sizeof(cmd));
+		size_t remaining = cmd_size - sizeof(cmd);
+		len = remaining == 0 ? 0 : recv(ics->imc.ipc_handle, buf + sizeof(cmd), remaining, MSG_WAITALL);
+		if (len != (ssize_t)remaining) {
+#else
 		len = recv(ics->imc.ipc_handle, &buf, cmd_size, 0);
 		if (len != (ssize_t)cmd_size) {
+#endif
 			IPC_ERROR(ics->server, "Invalid packet received, disconnecting client.");
 			break;
 		}
@@ -357,7 +369,6 @@ client_loop(volatile struct ipc_client_state *ics)
 
 #if !defined(XRT_OS_OSX)
 	close(wait_handle);
-	wait_handle = -1;
 #endif
 
 	// Call the client disconnected callback.

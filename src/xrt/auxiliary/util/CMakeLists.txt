@@ -163,6 +163,10 @@ endif()
 # Only uses Android NDK libraries, doesn't add anything extra.
 if(ANDROID)
 	target_sources(aux_util PRIVATE u_android.c u_android.h)
+#endif
+
+if(APPLE)
+	target_link_libraries(aux_util PUBLIC "-framework CoreFoundation" "-framework IOSurface")
 endif()
 
 # Is basically used everywhere, unavoidable.

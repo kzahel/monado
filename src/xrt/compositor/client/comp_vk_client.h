@@ -110,6 +110,9 @@ client_vk_compositor_create(struct xrt_compositor_native *xcn,
                             bool external_semaphore_fd_enabled,
                             bool timeline_semaphore_enabled,
                             bool image_format_list_enabled,
+#ifdef XRT_OS_OSX
+                            bool metal_objects_enabled,
+#endif
                             bool debug_utils_enabled,
                             bool renderdoc_enabled,
                             uint32_t queueFamilyIndex,

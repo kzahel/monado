@@ -85,6 +85,11 @@ oxr_session_populate_vk(struct oxr_logger *log,
 	bool external_semaphore_fd_enabled = sess->sys->vk.external_semaphore_fd_enabled;
 	bool image_format_list_enabled =
 	    sys->inst->extensions.KHR_vulkan_enable || sess->sys->vk.image_format_list_enabled;
+#ifdef XRT_OS_OSX
+#ifdef XRT_OS_OSX
+	bool metal_objects_enabled = sess->sys->vk.metal_objects_enabled;
+#endif
+#endif
 	bool debug_utils_enabled = false;
 	bool renderdoc_enabled = false;
 
@@ -150,6 +155,9 @@ oxr_session_populate_vk(struct oxr_logger *log,
 	    external_semaphore_fd_enabled,                      //
 	    timeline_semaphore_enabled,                         //
 	    image_format_list_enabled,                          //
+#ifdef XRT_OS_OSX
+	    metal_objects_enabled,                              //
+#endif
 	    debug_utils_enabled,                                //
 	    renderdoc_enabled,                                  //
 	    next->queueFamilyIndex,                             //

@@ -759,7 +759,12 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
 		    .oldLayout = barrier_optimal_layout,
 		    .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		    .srcQueueFamilyIndex = vk->main_queue->family_index,
+#if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+		    // IOSurface-backed images stay within the same logical queue ownership model on Apple.
+		    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+#else
 		    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+#endif
 		    .image = sc->base.images[i],
 		    .subresourceRange = subresource_range,
 		};
@@ -820,6 +825,9 @@ client_vk_compositor_create(struct xrt_compositor_native *xcn,
                             bool external_semaphore_fd_enabled,
                             bool timeline_semaphore_enabled,
                             bool image_format_list_enabled,
+#ifdef XRT_OS_OSX
+                            bool metal_objects_enabled,
+#endif
                             bool debug_utils_enabled,
                             bool renderdoc_enabled,
                             uint32_t queueFamilyIndex,
@@ -877,6 +885,9 @@ client_vk_compositor_create(struct xrt_compositor_native *xcn,
 	    external_semaphore_fd_enabled, // external_semaphore_fd_enabled
 	    timeline_semaphore_enabled,    // timeline_semaphore_enabled
 	    image_format_list_enabled,     // image_format_list_enabled
+#ifdef XRT_OS_OSX
+	    metal_objects_enabled,         // metal_objects_enabled
+#endif
 	    debug_utils_enabled,           // debug_utils_enabled
 	    log_level);                    // log_level
 	if (ret != VK_SUCCESS) {

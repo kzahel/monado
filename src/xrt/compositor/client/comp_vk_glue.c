@@ -33,6 +33,9 @@ const char *xrt_gfx_vk_device_extensions = VK_KHR_DEDICATED_ALLOCATION_EXTENSION
 #if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_FD)
     " " VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME
 
+#elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+    " " VK_EXT_METAL_OBJECTS_EXTENSION_NAME
+
 #elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_AHARDWAREBUFFER)
     " " VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME
     // AHB deps
@@ -52,6 +55,9 @@ const char *xrt_gfx_vk_device_extensions = VK_KHR_DEDICATED_ALLOCATION_EXTENSION
 
 #elif defined(XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE)
     " " VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME " " VK_KHR_EXTERNAL_FENCE_WIN32_EXTENSION_NAME;
+
+#elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+    " " VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME " " VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME;
 
 #else
 #error "Need port!"
@@ -79,6 +85,9 @@ xrt_gfx_vk_provider_create(struct xrt_compositor_native *xcn,
                            bool external_semaphore_fd_enabled,
                            bool timeline_semaphore_enabled,
                            bool image_format_list_enabled,
+#ifdef XRT_OS_OSX
+                           bool metal_objects_enabled,
+#endif
                            bool debug_utils_enabled,
                            bool renderdoc_enabled,
                            uint32_t queue_family_index,
@@ -94,6 +103,9 @@ xrt_gfx_vk_provider_create(struct xrt_compositor_native *xcn,
 	    external_semaphore_fd_enabled,                              //
 	    timeline_semaphore_enabled,                                 //
 	    image_format_list_enabled,                                  //
+#ifdef XRT_OS_OSX
+	    metal_objects_enabled,                                      //
+#endif
 	    debug_utils_enabled,                                        //
 	    renderdoc_enabled,                                          //
 	    queue_family_index,                                         //

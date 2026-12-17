@@ -55,6 +55,17 @@ check_feature(VkFormat format,
 	return true;
 }
 
+static bool
+vk_csci_requires_external_handle_support(void)
+{
+#if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+	// IOSurface sharing uses image create information instead of the external-memory handle API.
+	return false;
+#else
+	return true;
+#endif
+}
+
 
 /*
  *
@@ -67,6 +78,9 @@ vk_cb_get_buffer_external_handle_type(struct vk_bundle *vk)
 {
 #if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_FD)
 	return VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR;
+#elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+	(void)vk;
+	return 0;
 #elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_AHARDWAREBUFFER)
 	return VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
 #elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_WIN32_HANDLE)
@@ -216,6 +230,10 @@ vk_csci_get_image_external_handle_type(struct vk_bundle *vk, struct xrt_image_na
 {
 #if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_FD)
 	return VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR;
+#elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+	(void)vk;
+	(void)xin;
+	return 0;
 #elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_AHARDWAREBUFFER)
 	return VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
 #elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_WIN32_HANDLE)
@@ -383,6 +401,10 @@ vk_csci_is_format_supported(struct vk_bundle *vk,
 		VK_DEBUG(vk, "Depth/stencil format '%s' cannot be used as render target in optimal layout!",
 		         vk_format_string(format));
 		return false;
+	}
+
+	if (!vk_csci_requires_external_handle_support()) {
+		return true;
 	}
 
 

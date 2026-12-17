@@ -25,6 +25,10 @@ if(WIN32)
 	target_link_libraries(aux_os PRIVATE winmm)
 endif()
 
+if(APPLE)
+	target_sources(aux_os PRIVATE os_time_macos.c)
+endif()
+
 if(LINUX)
 	target_sources(aux_os PRIVATE os_serial_linux.c)
 else()

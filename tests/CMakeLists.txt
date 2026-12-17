@@ -32,6 +32,12 @@ endif()
 if(XRT_HAVE_D3D12)
 	list(APPEND tests tests_aux_d3d_d3d12 tests_comp_client_d3d12)
 endif()
+if(APPLE)
+	list(APPEND tests tests_precise_sleeper)
+endif()
+if(APPLE AND XRT_HAVE_VULKAN)
+	list(APPEND tests tests_comp_fd_fence)
+endif()
 if(XRT_HAVE_VULKAN)
 	list(
 		APPEND
@@ -68,6 +74,15 @@ foreach(testname ${tests})
 endforeach()
 
 # For tests that require more than just aux_util, link those other libs down here.
+
+if(TARGET tests_precise_sleeper)
+	target_link_libraries(tests_precise_sleeper PRIVATE aux_os)
+	set_tests_properties(tests_precise_sleeper PROPERTIES TIMEOUT 10)
+endif()
+
+if(TARGET tests_comp_fd_fence)
+	target_link_libraries(tests_comp_fd_fence PRIVATE comp_util aux_vk)
+endif()
 
 target_link_libraries(tests_cxx_wrappers PRIVATE xrt-interfaces)
 target_link_libraries(tests_glue_device PRIVATE xrt-interfaces aux_glue)

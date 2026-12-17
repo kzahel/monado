@@ -106,6 +106,17 @@ os_nanosleep(int64_t nsec);
  */
 struct os_precise_sleeper;
 
+#if defined(XRT_OS_OSX)
+// The implementation lives in aux_os so ARC clients need no dispatch types.
+void
+os_precise_sleeper_init(struct os_precise_sleeper *ops);
+
+void
+os_precise_sleeper_deinit(struct os_precise_sleeper *ops);
+
+void
+os_precise_sleeper_nanosleep(struct os_precise_sleeper *ops, int32_t nsec);
+#else
 /*!
  * Initialize members of @ref os_precise_sleeper.
  * @public @memberof os_precise_sleeper
@@ -133,6 +144,7 @@ os_precise_sleeper_deinit(struct os_precise_sleeper *ops);
  */
 static inline void
 os_precise_sleeper_nanosleep(struct os_precise_sleeper *ops, int32_t nsec);
+#endif
 
 #if defined(XRT_HAVE_TIMESPEC) || defined(XRT_DOXYGEN)
 /*!
@@ -219,11 +231,15 @@ struct os_precise_sleeper
 {
 #if defined(XRT_OS_WINDOWS)
 	HANDLE timer;
+#elif defined(XRT_OS_OSX)
+	void *timer;
+	void *semaphore;
 #else
 	int unused_;
 #endif
 };
 
+#if !defined(XRT_OS_OSX)
 static inline void
 os_precise_sleeper_init(struct os_precise_sleeper *ops)
 {
@@ -267,6 +283,7 @@ os_precise_sleeper_nanosleep(struct os_precise_sleeper *ops, int32_t nsec)
 	timeEndPeriod(1);
 #endif
 }
+#endif // !defined(XRT_OS_OSX)
 
 #if defined(XRT_HAVE_TIMESPEC)
 static inline int64_t

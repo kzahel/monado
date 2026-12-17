@@ -17,6 +17,7 @@
 #include "util/u_var.h"
 #include "util/u_wait.h"
 #include "util/u_misc.h"
+#include "util/u_thread_priority.h"
 #include "util/u_time.h"
 #include "util/u_debug.h"
 #include "util/u_handles.h"
@@ -127,7 +128,7 @@ is_pushed_or_waiting_locked(struct multi_compositor *mc)
 	       mc->wait_thread.xcsem != NULL; //
 }
 
-static void
+static bool
 wait_fence(struct multi_compositor *mc, struct xrt_compositor_fence **xcf_ptr)
 {
 	COMP_TRACE_MARKER();
@@ -149,7 +150,9 @@ wait_fence(struct multi_compositor *mc, struct xrt_compositor_fence **xcf_ptr)
 
 	if (ret != XRT_SUCCESS) {
 		U_LOG_E("Fence waiting failed!");
+		return false;
 	}
+	return true;
 }
 
 static void
@@ -247,10 +250,14 @@ wait_for_scheduled_free(struct multi_compositor *mc)
 			done = false;
 		os_mutex_unlock(&m->slot_lock);
 	}
-	os_mutex_unlock(&mc->msc->list_and_timing_lock);
-
-	if (done)
+	// Serialize with publication of the next target as well as the wait.
+	if (done) {
+		os_mutex_lock(&mc->msc->wake_mutex);
+		mc->msc->wake_pending = true;
 		os_cond_signal(&mc->msc->wake_cond);
+		os_mutex_unlock(&mc->msc->wake_mutex);
+	}
+	os_mutex_unlock(&mc->msc->list_and_timing_lock);
 }
 
 static void *
@@ -260,6 +267,9 @@ run_func(void *ptr)
 
 	U_TRACE_SET_THREAD_NAME("Multi Client Module: Waiter");
 	os_thread_name_self("Multi Client Module: Waiter");
+#if defined(XRT_OS_OSX)
+	u_try_to_set_realtime_priority_on_thread(U_LOGGING_INFO, "Multi Client Module: Waiter");
+#endif
 
 	os_thread_helper_lock(&mc->wait_thread.oth);
 
@@ -309,19 +319,23 @@ run_func(void *ptr)
 		if (xcsem != NULL) {
 			wait_semaphore(mc, &xcsem, value);
 		}
-		if (xcf != NULL) {
-			wait_fence(mc, &xcf);
-		}
+		bool completed = xcf == NULL || wait_fence(mc, &xcf);
 
 		// Sample time outside of lock.
 		int64_t now_ns = os_monotonic_get_ns();
 
 		os_mutex_lock(&mc->msc->list_and_timing_lock);
-		u_pa_mark_gpu_done(mc->upa, frame_id, now_ns);
+		if (completed) {
+			u_pa_mark_gpu_done(mc->upa, frame_id, now_ns);
+		} else {
+			// Never publish an image after a failed or disconnected fence.
+			slot_clear_locked(mc, &mc->progress);
+		}
 		os_mutex_unlock(&mc->msc->list_and_timing_lock);
 
-		// Wait for the delivery slot.
-		wait_for_scheduled_free(mc);
+		if (completed) {
+			wait_for_scheduled_free(mc);
+		}
 
 		os_thread_helper_lock(&mc->wait_thread.oth);
 
@@ -818,6 +832,12 @@ multi_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handl
 		}
 
 		u_graphics_sync_unref(&sync_handle);
+#if defined(XRT_OS_OSX)
+		os_mutex_lock(&mc->msc->list_and_timing_lock);
+		slot_clear_locked(mc, &mc->progress);
+		os_mutex_unlock(&mc->msc->list_and_timing_lock);
+		return xret;
+#endif
 	} while (false); // Goto without the labels.
 
 	if (xcf != NULL) {

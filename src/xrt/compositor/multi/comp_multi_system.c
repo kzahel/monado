@@ -388,6 +388,9 @@ broadcast_timings_to_clients(struct multi_system_compositor *msc, int64_t predic
 
 	os_mutex_lock(&msc->list_and_timing_lock);
 
+	// A frame may already have completed before we published its target.
+	bool active = false;
+	bool ready = true;
 	for (size_t i = 0; i < ARRAY_SIZE(msc->clients); i++) {
 		struct multi_compositor *mc = msc->clients[i];
 		if (mc == NULL) {
@@ -396,9 +399,17 @@ broadcast_timings_to_clients(struct multi_system_compositor *msc, int64_t predic
 
 		os_mutex_lock(&mc->slot_lock);
 		mc->slot_next_frame_display = predicted_display_time_ns;
+		if (mc->state.session_active) {
+			active = true;
+			ready &= mc->scheduled.active &&
+			         time_is_within_half_ms(mc->scheduled.data.display_time_ns, predicted_display_time_ns);
+		}
 		os_mutex_unlock(&mc->slot_lock);
 	}
 
+	os_mutex_lock(&msc->wake_mutex);
+	msc->wake_pending = active && ready;
+	os_mutex_unlock(&msc->wake_mutex);
 	os_mutex_unlock(&msc->list_and_timing_lock);
 }
 
@@ -441,37 +452,37 @@ wait_frame(struct multi_system_compositor *msc, struct xrt_compositor *xc, int64
 {
 	COMP_TRACE_MARKER();
 
-	// Wait until the given wake up time.
+	os_mutex_lock(&msc->wake_mutex);
 	int64_t now_ns = os_monotonic_get_ns();
-
-	// Lets hope its not to late.
-	bool fuzzy_in_the_past = time_is_less_then_or_within_range(wake_up_time_ns, now_ns, U_TIME_1MS_IN_NS);
-
-	// When we should wake up is in the past:ish.
-	if (! fuzzy_in_the_past) {
-		struct timespec wake_ts;
+	if (!time_is_less_then_or_within_range(wake_up_time_ns, now_ns, U_TIME_1MS_IN_NS)) {
+		while (!msc->wake_pending && now_ns < wake_up_time_ns) {
+			struct timespec wake_ts;
+			int ret;
 #if defined(XRT_OS_LINUX)
-		os_ns_to_timespec(wake_up_time_ns, &wake_ts);
-		os_mutex_lock(&msc->wake_mutex);
-		pthread_cond_clockwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, CLOCK_MONOTONIC, &wake_ts);
-		os_mutex_unlock(&msc->wake_mutex);
+			os_ns_to_timespec(wake_up_time_ns, &wake_ts);
+			ret = pthread_cond_clockwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, CLOCK_MONOTONIC,
+			                             &wake_ts);
 #elif defined(XRT_OS_OSX)
-		os_ns_to_timespec(wake_up_time_ns - now_ns, &wake_ts);
-		os_mutex_lock(&msc->wake_mutex);
-		pthread_cond_timedwait_relative_np(&msc->wake_cond.cond, &msc->wake_mutex.mutex, &wake_ts);
-		os_mutex_unlock(&msc->wake_mutex);
+			os_ns_to_timespec(wake_up_time_ns - now_ns, &wake_ts);
+			ret =
+			    pthread_cond_timedwait_relative_np(&msc->wake_cond.cond, &msc->wake_mutex.mutex, &wake_ts);
 #elif defined(XRT_OS_WINDOWS)
-		// pthreads4w has no pthread_cond_clockwait: convert the monotonic
-		// deadline into the realtime clock used by pthread_cond_timedwait.
-		os_ns_to_timespec((int64_t)os_realtime_get_ns() + (wake_up_time_ns - now_ns), &wake_ts);
-		os_mutex_lock(&msc->wake_mutex);
-		pthread_cond_timedwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, &wake_ts);
-		os_mutex_unlock(&msc->wake_mutex);
+			// pthreads4w uses an absolute realtime deadline.
+			os_ns_to_timespec((int64_t)os_realtime_get_ns() + (wake_up_time_ns - now_ns), &wake_ts);
+			ret = pthread_cond_timedwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, &wake_ts);
 #else
-		(void)wake_ts;
-		os_nanosleep(wake_up_time_ns - now_ns);
+			(void)wake_ts;
+			os_mutex_unlock(&msc->wake_mutex);
+			os_nanosleep(wake_up_time_ns - now_ns);
+			return;
 #endif
+			if (ret != 0) {
+				break;
+			}
+			now_ns = os_monotonic_get_ns();
+		}
 	}
+	os_mutex_unlock(&msc->wake_mutex);
 }
 
 static void
@@ -568,10 +579,6 @@ multi_main_loop(struct multi_system_compositor *msc)
 
 	struct xrt_compositor *xc = &msc->xcn->base;
 
-	// For wait frame.
-	struct os_precise_sleeper sleeper = {0};
-	os_precise_sleeper_init(&sleeper);
-
 	// Protect the thread state and the sessions state.
 	os_thread_helper_lock(&msc->oth);
 
@@ -655,8 +662,6 @@ multi_main_loop(struct multi_system_compositor *msc)
 	}
 
 	os_thread_helper_unlock(&msc->oth);
-
-	os_precise_sleeper_deinit(&sleeper);
 
 	return 0;
 }

@@ -10,9 +10,13 @@
 #import <Metal/Metal.h>
 
 #include "client/comp_metal_client.h"
+#include "util/u_logging.h"
 
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 
 struct client_metal_compositor;
@@ -417,26 +421,86 @@ client_metal_compositor_layer_passthrough(struct xrt_compositor *xc,
 	return xrt_comp_layer_passthrough(to_native_compositor(xc), xdev, data);
 }
 
-static void
-wait_until_scheduled(struct client_metal_compositor *c)
+static xrt_result_t
+wait_until_completed(struct client_metal_compositor *c)
 {
 	if (c->queue == nil) {
-		return;
+		return XRT_SUCCESS;
 	}
 
-	// Schedule prior IOSurface writes before handing the frame to the server.
 	@autoreleasepool {
 		id<MTLCommandBuffer> cb = [c->queue commandBuffer];
+		if (cb == nil) {
+			return XRT_ERROR_FENCE_CREATE_FAILED;
+		}
+		[cb commit];
+		[cb waitUntilCompleted];
+		return cb.status == MTLCommandBufferStatusCompleted ? XRT_SUCCESS : XRT_ERROR_NATIVE_HANDLE_FENCE_ERROR;
+	}
+}
+
+// Publish the read end only after the completion handler owns the write end.
+static xrt_result_t
+signal_when_completed(struct client_metal_compositor *c, xrt_graphics_sync_handle_t *out_handle)
+{
+	if (c->queue == nil) {
+		return XRT_SUCCESS;
+	}
+
+	int fds[2];
+	if (pipe(fds) != 0) {
+		return wait_until_completed(c);
+	}
+
+	@autoreleasepool {
+		if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) < 0 ||
+		    fcntl(fds[1], F_SETNOSIGPIPE, 1) < 0) {
+			goto fallback;
+		}
+
+		id<MTLCommandBuffer> cb = [c->queue commandBuffer];
+		if (cb == nil) {
+			goto fallback;
+		}
+
+		// Owned solely by the Metal completion handler; Metal guarantees the
+		// handler runs once the committed command buffer finishes or errors.
+		int write_fd = fds[1];
+		[cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+		  uint8_t ok = completed.status == MTLCommandBufferStatusCompleted;
+		  while (write(write_fd, &ok, 1) < 0 && errno == EINTR) {
+		  }
+		  close(write_fd);
+		}];
 		[cb commit];
 		[cb waitUntilScheduled];
+		*out_handle = fds[0];
+		return XRT_SUCCESS;
 	}
+
+fallback:
+	close(fds[0]);
+	close(fds[1]);
+	return wait_until_completed(c);
 }
 
 static xrt_result_t
 client_metal_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handle_t sync_handle)
 {
-	wait_until_scheduled(client_metal_compositor(xc));
-	return xrt_comp_layer_commit(to_native_compositor(xc), sync_handle);
+	struct client_metal_compositor *c = client_metal_compositor(xc);
+	xrt_result_t sync_ret = XRT_SUCCESS;
+	if (!xrt_graphics_sync_handle_is_valid(sync_handle)) {
+		sync_ret = signal_when_completed(c, &sync_handle);
+		if (sync_ret != XRT_SUCCESS) {
+			U_LOG_W("Metal layer sync failed (%d); forwarding unfenced commit to keep session state coherent",
+			        sync_ret);
+		}
+	}
+	xrt_result_t commit_ret = xrt_comp_layer_commit(to_native_compositor(xc), sync_handle);
+	if (commit_ret != XRT_SUCCESS) {
+		return commit_ret;
+	}
+	return sync_ret == XRT_ERROR_NATIVE_HANDLE_FENCE_ERROR ? sync_ret : XRT_SUCCESS;
 }
 
 static xrt_result_t
@@ -444,8 +508,16 @@ client_metal_compositor_layer_commit_with_semaphore(struct xrt_compositor *xc,
                                                     struct xrt_compositor_semaphore *xcsem,
                                                     uint64_t value)
 {
-	wait_until_scheduled(client_metal_compositor(xc));
-	return xrt_comp_layer_commit_with_semaphore(to_native_compositor(xc), xcsem, value);
+	xrt_result_t sync_ret = wait_until_completed(client_metal_compositor(xc));
+	if (sync_ret != XRT_SUCCESS) {
+		U_LOG_W("Metal semaphore layer sync failed (%d); forwarding commit to keep session state coherent",
+		        sync_ret);
+	}
+	xrt_result_t commit_ret = xrt_comp_layer_commit_with_semaphore(to_native_compositor(xc), xcsem, value);
+	if (commit_ret != XRT_SUCCESS) {
+		return commit_ret;
+	}
+	return sync_ret == XRT_ERROR_NATIVE_HANDLE_FENCE_ERROR ? sync_ret : XRT_SUCCESS;
 }
 
 static xrt_result_t

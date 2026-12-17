@@ -369,6 +369,7 @@ struct multi_system_compositor
 
 	struct os_mutex wake_mutex;
 	struct os_cond wake_cond;
+	bool wake_pending; //!< Protected by wake_mutex, reset when publishing each display target.
 
 	struct
 	{

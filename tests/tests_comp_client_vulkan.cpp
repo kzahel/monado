@@ -65,6 +65,9 @@ static const char *required_device_extensions[] = {
     VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
     VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
 
+#elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+    VK_EXT_METAL_OBJECTS_EXTENSION_NAME,
+
 #elif defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_WIN32_HANDLE)
     VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
 
@@ -154,6 +157,9 @@ TEST_CASE("client_compositor", "[.][needgpu]")
 #error "Need port for fence sync handles checkers"
 #endif
 	    vk->has_KHR_image_format_list, // image_format_list_enabled
+#ifdef XRT_OS_OSX
+	    vk->has_EXT_metal_objects,     // metal_objects_enabled
+#endif
 	    false,                         // debug_utils_enabled
 	    false,                         // renderdoc_enabled
 	    vk->main_queue->family_index,  //

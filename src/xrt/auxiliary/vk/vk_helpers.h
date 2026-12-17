@@ -1263,6 +1263,10 @@ vk_can_import_and_export_timeline_semaphore(struct vk_bundle *vk);
  *
  * In case of error, out_native is not touched by the function.
  *
+ * With Win32 handles the fence is waited on before it is destroyed (an
+ * OPAQUE_WIN32 export does not detach the pending payload), so the returned
+ * handle is already signalled and this is no cheaper than a queue wait.
+ *
  * See @ref vk_create_fence_sync_from_native for ownership semantics on import.
  *
  * @ingroup aux_vk
@@ -1275,10 +1279,8 @@ vk_create_and_submit_fence_native(struct vk_bundle *vk, xrt_graphics_sync_handle
  *
  * In case of error, ownership is never transferred and the caller should close the handle themselves.
  *
- * In case of success, the underlying Vulkan functionality's ownership semantics apply: ownership of the @p native
- * handle may have transferred, a reference may have been added, or the Vulkan object may rely on the caller to keep the
- * native handle alive until the Vulkan object is destroyed. Which option applies depends on the particular native
- * handle type used.
+ * In case of success the @p native handle is consumed: a sync FD is owned by the Vulkan implementation, and a Win32
+ * handle (which Vulkan only references) is closed by this function.
  *
  * See the corresponding Vulkan specification text:
  * https://www.khronos.org/registry/vulkan/specs/1.2-extensions/html/vkspec.html#synchronization-fences-importing
@@ -1329,7 +1331,8 @@ vk_create_timeline_semaphore_and_native(struct vk_bundle *vk,
  * In case of success, the underlying Vulkan functionality's ownership semantics apply: ownership of the @p native
  * handle may have transferred, a reference may have been added, or the Vulkan object may rely on the caller to keep the
  * native handle alive until the Vulkan object is destroyed. Which option applies depends on the particular native
- * handle type used.
+ * handle type used. Win32 handles are never taken over: the caller (or the owner of the handle, see
+ * @ref xrt_comp_create_semaphore) still has to close it.
  *
  * @ingroup aux_vk
  */

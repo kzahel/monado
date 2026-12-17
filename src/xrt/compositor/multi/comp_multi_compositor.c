@@ -809,8 +809,9 @@ multi_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handl
 		    &xcf);                                 //
 		/*!
 		 * If import_fence succeeded, we have transferred ownership to
-		 * the compositor; no need to do anything more. If the call
-		 * failed we need to close the handle.
+		 * the compositor; no need to do anything more (a Win32 handle,
+		 * which Vulkan only references, is closed by the import). If
+		 * the call failed we need to close the handle.
 		 */
 		if (xret == XRT_SUCCESS) {
 			break;

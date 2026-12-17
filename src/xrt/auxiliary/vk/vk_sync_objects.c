@@ -13,6 +13,7 @@
 
 #include "util/u_misc.h"
 #include "util/u_debug.h"
+#include "util/u_handles.h"
 
 #include "vk/vk_helpers.h"
 
@@ -187,6 +188,23 @@ vk_create_and_submit_fence_native(struct vk_bundle *vk, xrt_graphics_sync_handle
 	ret = vk->vkGetFenceWin32HandleKHR(vk->device, &get_handle_info, &native);
 	if (ret != VK_SUCCESS) {
 		VK_ERROR(vk, "vkGetFenceWin32HandleKHR: %s", vk_result_string(ret));
+		// The fence has a pending signal operation and must not be destroyed before it completes.
+		(void)vk->vkWaitForFences(vk->device, 1, &fence, VK_TRUE, UINT64_MAX);
+		vk->vkDestroyFence(vk->device, fence, NULL);
+		return ret;
+	}
+
+	/*
+	 * Unlike a SYNC_FD export, which moves the payload out of the fence, an
+	 * OPAQUE_WIN32 handle references the fence's payload while the fence
+	 * still has the pending signal operation submitted above, and a fence
+	 * must not be destroyed before its submissions complete. Wait for it, so
+	 * the returned handle refers to an already signalled payload.
+	 */
+	ret = vk->vkWaitForFences(vk->device, 1, &fence, VK_TRUE, UINT64_MAX);
+	if (ret != VK_SUCCESS) {
+		VK_ERROR(vk, "vkWaitForFences: %s", vk_result_string(ret));
+		u_graphics_sync_unref(&native);
 		vk->vkDestroyFence(vk->device, fence, NULL);
 		return ret;
 	}
@@ -389,9 +407,17 @@ vk_create_fence_sync_from_native(struct vk_bundle *vk, xrt_graphics_sync_handle_
 	ret = vk->vkImportFenceWin32HandleKHR(vk->device, &import_info);
 	if (ret != VK_SUCCESS) {
 		vk->vkDestroyFence(vk->device, fence, NULL);
-		VK_ERROR(vk, "vkImportFenceFdKHR: %s", vk_result_string(ret));
+		VK_ERROR(vk, "vkImportFenceWin32HandleKHR: %s", vk_result_string(ret));
 		return ret;
 	}
+
+	/*
+	 * Importing an NT handle never transfers its ownership (the fence holds
+	 * its own reference to the payload). Close it here so that success means
+	 * "consumed" on every platform, as with the sync FD import above.
+	 */
+	xrt_graphics_sync_handle_t imported = native;
+	u_graphics_sync_unref(&imported);
 #else
 #error "Need port to import fence sync handles"
 #endif

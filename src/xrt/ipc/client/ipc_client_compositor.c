@@ -90,6 +90,15 @@ struct ipc_client_swapchain
 	struct ipc_client_compositor *icc;
 
 	uint32_t id;
+
+#ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE
+	/*!
+	 * Handle duplicated into this process by the service. Owned here, as
+	 * xrt_comp_create_semaphore documents: importing a Win32 handle into
+	 * Vulkan does not take it over.
+	 */
+	xrt_graphics_sync_handle_t handle;
+#endif
 };
 
 /*!
@@ -237,6 +246,10 @@ ipc_client_compositor_semaphore_destroy(struct xrt_compositor_semaphore *xcsem)
 
 	// Can't return anything here, just continue.
 	IPC_CHK_ONLY_PRINT(icc->ipc_c, xret, "ipc_call_compositor_semaphore_destroy");
+
+#ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE
+	u_graphics_sync_unref(&iccs->handle);
+#endif
 
 	free(iccs);
 }
@@ -489,6 +502,9 @@ ipc_compositor_semaphore_create(struct xrt_compositor *xc,
 	iccs->base.destroy = ipc_client_compositor_semaphore_destroy;
 	iccs->id = id;
 	iccs->icc = icc;
+#ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE
+	iccs->handle = handle;
+#endif
 
 	*out_handle = handle;
 	*out_xcsem = &iccs->base;

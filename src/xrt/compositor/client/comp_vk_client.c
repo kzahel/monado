@@ -111,11 +111,21 @@ setup_semaphore(struct client_vk_compositor *c)
 		return xret;
 	}
 
+	/*
+	 * The returned handle is owned by xcsem (see xrt_comp_create_semaphore):
+	 * the native compositor's comp_semaphore and the Win32 IPC client proxy
+	 * both close it when the semaphore is destroyed. A Win32 import only
+	 * references the payload, so never close the handle here: on success
+	 * xcsem keeps it alive alongside our VkSemaphore, on failure dropping
+	 * xcsem closes it. A sync FD import instead consumes the FD on success.
+	 */
 	VkSemaphore semaphore = VK_NULL_HANDLE;
 	ret = vk_create_timeline_semaphore_from_native(vk, handle, &semaphore);
 	if (ret != VK_SUCCESS) {
 		VK_ERROR(vk, "vkCreateSemaphore: %s", vk_result_string(ret));
+#ifndef XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE
 		u_graphics_sync_unref(&handle);
+#endif
 		xrt_compositor_semaphore_reference(&xcsem, NULL);
 		return XRT_ERROR_VULKAN;
 	}
@@ -214,7 +224,13 @@ submit_fence(struct client_vk_compositor *c, xrt_result_t *out_xret)
 	// Using sync fds currently to match OpenGL extension.
 	bool sync_fence = vk->external.fence_sync_fd;
 #elif defined(XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE)
-	bool sync_fence = vk->external.fence_win32_handle;
+	/*
+	 * An OPAQUE_WIN32 fence export has to wait for the fence before it can
+	 * be destroyed (see vk_create_and_submit_fence_native), so it would only
+	 * add a handle round trip to the queue-idle fallback. Use the fallback
+	 * directly; timeline semaphores are the asynchronous path on Windows.
+	 */
+	bool sync_fence = false;
 #else
 #error "Need port to export fence sync handles"
 #endif

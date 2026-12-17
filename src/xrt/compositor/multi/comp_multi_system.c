@@ -455,6 +455,11 @@ wait_frame(struct multi_system_compositor *msc, struct xrt_compositor *xc, int64
 		os_mutex_lock(&msc->wake_mutex);
 		pthread_cond_clockwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, CLOCK_MONOTONIC, &wake_ts);
 		os_mutex_unlock(&msc->wake_mutex);
+#elif defined(XRT_OS_OSX)
+		os_ns_to_timespec(wake_up_time_ns - now_ns, &wake_ts);
+		os_mutex_lock(&msc->wake_mutex);
+		pthread_cond_timedwait_relative_np(&msc->wake_cond.cond, &msc->wake_mutex.mutex, &wake_ts);
+		os_mutex_unlock(&msc->wake_mutex);
 #elif defined(XRT_OS_WINDOWS)
 		// pthreads4w has no pthread_cond_clockwait: convert the monotonic
 		// deadline into the realtime clock used by pthread_cond_timedwait.

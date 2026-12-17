@@ -27,6 +27,13 @@ target_link_libraries(${RUNTIME_TARGET} PUBLIC aux_vk aux_os aux_util aux_math)
 
 if(XRT_FEATURE_IPC_CLIENT)
 	target_link_libraries(${RUNTIME_TARGET} PUBLIC st_oxr ipc_client comp_client)
+elseif(XRT_OPENXR_INPROC_INSTANCE_LIBRARIES)
+	# An embedding project provides xrt_instance_create (and its own system
+	# compositor) for the in-process runtime instead of Monado's prober-based
+	# target_instance and main compositor.
+	target_link_libraries(
+		${RUNTIME_TARGET} PUBLIC st_oxr comp_client ${XRT_OPENXR_INPROC_INSTANCE_LIBRARIES}
+		)
 else()
 	target_link_libraries(
 		${RUNTIME_TARGET}

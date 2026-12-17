@@ -450,10 +450,22 @@ wait_frame(struct multi_system_compositor *msc, struct xrt_compositor *xc, int64
 	// When we should wake up is in the past:ish.
 	if (! fuzzy_in_the_past) {
 		struct timespec wake_ts;
+#if defined(XRT_OS_LINUX)
 		os_ns_to_timespec(wake_up_time_ns, &wake_ts);
 		os_mutex_lock(&msc->wake_mutex);
 		pthread_cond_clockwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, CLOCK_MONOTONIC, &wake_ts);
 		os_mutex_unlock(&msc->wake_mutex);
+#elif defined(XRT_OS_WINDOWS)
+		// pthreads4w has no pthread_cond_clockwait: convert the monotonic
+		// deadline into the realtime clock used by pthread_cond_timedwait.
+		os_ns_to_timespec((int64_t)os_realtime_get_ns() + (wake_up_time_ns - now_ns), &wake_ts);
+		os_mutex_lock(&msc->wake_mutex);
+		pthread_cond_timedwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, &wake_ts);
+		os_mutex_unlock(&msc->wake_mutex);
+#else
+		(void)wake_ts;
+		os_nanosleep(wake_up_time_ns - now_ns);
+#endif
 	}
 }
 

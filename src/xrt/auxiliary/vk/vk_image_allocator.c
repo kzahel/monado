@@ -72,15 +72,8 @@ get_image_memory_handle_type(void)
 static bool
 use_external_memory_handles(void)
 {
-#if defined(XRT_OS_OSX) && defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_FD)
-	// macOS can still compile through the FD handle path in some configurations,
-	// but the current Apple backend does not support exporting swapchain images
-	// through that handle type. Allow native compositor allocations to proceed
-	// without external-memory export metadata.
-	return false;
-#elif defined(XRT_OS_OSX) && defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
-	// The macOS graphics buffer handle model is now IOSurface-based, but Vulkan shared-image import/export is not
-	// wired up yet. Native compositor allocations can still proceed without external-memory export metadata.
+#if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
+	// IOSurface import and export use the Metal objects extension on VkImage.
 	return false;
 #else
 	return true;
@@ -423,10 +416,10 @@ destroy_image(struct vk_bundle *vk, struct vk_image *image)
 	}
 }
 
+#if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
 static VkResult
 get_image_native_handle(struct vk_bundle *vk, VkImage image, xrt_graphics_buffer_handle_t *out_handle)
 {
-#if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_IOSURFACE)
 	if (!vk->has_EXT_metal_objects || vk->vkExportMetalObjectsEXT == NULL) {
 		*out_handle = XRT_GRAPHICS_BUFFER_HANDLE_INVALID;
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -450,13 +443,8 @@ get_image_native_handle(struct vk_bundle *vk, VkImage image, xrt_graphics_buffer
 
 	*out_handle = u_graphics_buffer_ref(io_surface_info.ioSurface);
 	return xrt_graphics_buffer_is_valid(*out_handle) ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
-#else
-	(void)vk;
-	(void)image;
-	(void)out_handle;
-	return VK_ERROR_EXTENSION_NOT_PRESENT;
-#endif
 }
+#endif
 
 
 /*
@@ -604,13 +592,6 @@ vk_ic_get_handles(struct vk_bundle *vk,
                   uint32_t max_handles,
                   xrt_graphics_buffer_handle_t *out_handles)
 {
-#if defined(XRT_OS_OSX) && defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_FD)
-	for (size_t i = 0; i < vkic->image_count && i < max_handles; i++) {
-		out_handles[i] = XRT_GRAPHICS_BUFFER_HANDLE_INVALID;
-	}
-	return VK_SUCCESS;
-#endif
-
 	VkResult ret = VK_SUCCESS;
 
 	size_t i = 0;

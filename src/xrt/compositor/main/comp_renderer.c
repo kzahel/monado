@@ -1047,7 +1047,11 @@ dispatch_compute(struct comp_renderer *r,
 
 	// Target Vulkan resources..
 	VkImage target_image = r->c->target->images[r->acquired_buffer].handle;
-	VkImageView target_storage_view = r->c->target->images[r->acquired_buffer].view;
+	const struct comp_target_image *target = &r->c->target->images[r->acquired_buffer];
+	VkImageView target_storage_view = target->storage_view;
+	if (target_storage_view == VK_NULL_HANDLE) {
+		target_storage_view = target->view;
+	}
 	VkImageLayout target_final_layout = r->c->target->final_layout;
 
 	// Target view information.
@@ -1129,7 +1133,12 @@ comp_renderer_draw(struct comp_renderer *r)
 	enum comp_target_fov_source fov_source = COMP_TARGET_FOV_SOURCE_DISTORTION;
 
 	bool fast_path = c->base.frame_params.one_projection_layer_fast_path;
+	#ifdef XRT_OS_OSX
+	// The streamed frames are reprojected by the headset.
+	bool do_timewarp = false;
+#else
 	bool do_timewarp = !c->debug.atw_off;
+#endif
 
 	// Consistency check.
 	assert(!fast_path || c->base.layer_accum.layer_count >= 1);

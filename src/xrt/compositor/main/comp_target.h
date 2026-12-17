@@ -63,6 +63,8 @@ struct comp_target_image
 {
 	VkImage handle;
 	VkImageView view;
+	//! Storage view for targets whose display view uses a different format.
+	VkImageView storage_view;
 };
 
 /*!

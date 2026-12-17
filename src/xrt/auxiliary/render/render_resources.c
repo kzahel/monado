@@ -887,9 +887,12 @@ render_resources_init(struct render_resources *r,
 	    r->pipeline_cache);                       //
 	XVK_CHK_WITH_RET(xret, "render_distortion_pipeline_cache_init", false);
 
+	const VkBool32 use_identity_distortion =
+	    (xdev->hmd->distortion.models & XRT_DISTORTION_MODEL_NONE) != 0 &&
+	    (xdev->hmd->distortion.models & XRT_DISTORTION_MODEL_COMPUTE) == 0 && xdev->compute_distortion == NULL;
 	const struct render_distortion_spec distortion_variants[] = {
-	    render_make_distortion_spec(RENDER_DISTORTION_IMAGE_DIMENSIONS, VK_FALSE, r->view_count),
-	    render_make_distortion_spec(RENDER_DISTORTION_IMAGE_DIMENSIONS, VK_TRUE, r->view_count),
+	    render_make_distortion_spec(RENDER_DISTORTION_IMAGE_DIMENSIONS, VK_FALSE, r->view_count, use_identity_distortion),
+	    render_make_distortion_spec(RENDER_DISTORTION_IMAGE_DIMENSIONS, VK_TRUE, r->view_count, use_identity_distortion),
 	};
 
 	xret = render_distortion_pipeline_cache_prewarm( //

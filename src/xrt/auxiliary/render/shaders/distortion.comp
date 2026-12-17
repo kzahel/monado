@@ -17,6 +17,8 @@ layout(constant_id = 1) const bool k_do_timewarp = false;
 // Number of views (1 = mono, 2 = stereo). Sized at pipeline creation.
 layout(constant_id = 2) const int k_view_count = 2;
 
+layout(constant_id = 3) const bool k_use_identity_distortion = false;
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source[k_view_count];
@@ -32,7 +34,7 @@ layout(set = 0, binding = 3, std140) uniform restrict Config
 }ubo;
 
 
-vec2 position_to_uv(ivec2 extent, uint ix, uint iy)
+vec2 position_to_subimage_uv(ivec2 extent, uint ix, uint iy)
 {
 	// Turn the index into floating point.
 	vec2 xy = vec2(float(ix), float(iy));
@@ -44,7 +46,11 @@ vec2 position_to_uv(ivec2 extent, uint ix, uint iy)
 	vec2 dist_uv = xy * extent_pixel_size;
 
 	// Emulate a triangle sample position by offset half target pixel size.
-	dist_uv = dist_uv + extent_pixel_size / 2.0;
+	return dist_uv + extent_pixel_size / 2.0;
+}
+
+vec2 position_to_distortion_uv(vec2 uv)
+{
 
 
 	// To correctly sample we need to put position (0, 0) in the
@@ -59,9 +65,7 @@ vec2 position_to_uv(ivec2 extent, uint ix, uint iy)
 #define STRETCH ((DIM - 1.0) / DIM)
 #define OFFSET (1.0 / (DIM * 2.0))
 
-	dist_uv = (dist_uv * STRETCH) + OFFSET;
-
-	return dist_uv;
+	return (uv * STRETCH) + OFFSET;
 }
 
 vec2 transform_uv_subimage(vec2 uv, uint iz)
@@ -117,11 +121,12 @@ void main()
 		return;
 	}
 
-	vec2 dist_uv = position_to_uv(extent, ix, iy);
+	vec2 uv = position_to_subimage_uv(extent, ix, iy);
+	vec2 dist_uv = position_to_distortion_uv(uv);
 
-	vec2 r_uv = texture(distortion[k_view_count * 0 + iz], dist_uv).xy;
-	vec2 g_uv = texture(distortion[k_view_count * 1 + iz], dist_uv).xy;
-	vec2 b_uv = texture(distortion[k_view_count * 2 + iz], dist_uv).xy;
+	vec2 r_uv = k_use_identity_distortion ? uv : texture(distortion[k_view_count * 0 + iz], dist_uv).xy;
+	vec2 g_uv = k_use_identity_distortion ? uv : texture(distortion[k_view_count * 1 + iz], dist_uv).xy;
+	vec2 b_uv = k_use_identity_distortion ? uv : texture(distortion[k_view_count * 2 + iz], dist_uv).xy;
 
 	// Do any transformation needed.
 	r_uv = transform_uv(r_uv, iz);
@@ -133,10 +138,10 @@ void main()
 	    texture(source[iz], r_uv).r, //
 	    texture(source[iz], g_uv).g, //
 	    texture(source[iz], b_uv).b, //
-	    1);                          //
+	    texture(source[iz], g_uv).a); //
 
 	// Do colour correction here since there are no automatic conversion in hardware available.
-	colour = vec4(from_linear_to_srgb(colour.rgb), 1);
+	colour = vec4(from_linear_to_srgb(colour.rgb), colour.a);
 
 	imageStore(target, ivec2(offset.x + ix, offset.y + iy), colour);
 }

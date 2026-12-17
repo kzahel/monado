@@ -534,9 +534,8 @@ struct BlitMsPipelineCacheFixture
 TEST_CASE("render_distortion_spec is a padding-free specialization key", "[aux_render][pipeline_cache]")
 {
 	STATIC_REQUIRE(std::is_trivially_copyable_v<render_distortion_spec>);
-	// distortion.comp has three specialization constants (k_distortion_texel_count,
-	// k_do_timewarp, k_view_count); the generated POD stores each as a 4-byte field.
-	STATIC_REQUIRE(sizeof(render_distortion_spec) == 3u * sizeof(int32_t));
+	// distortion.comp has four specialization constants; the generated POD stores each as a 4-byte field.
+	STATIC_REQUIRE(sizeof(render_distortion_spec) == 4u * sizeof(int32_t));
 
 	const render_distortion_spec key = make_test_distortion_spec(VK_FALSE);
 	CHECK(key.distortion_texel_count == 2);

@@ -29,8 +29,6 @@
 #include <stdint.h>
 #include <assert.h>
 
-#include <vector>
-
 
 /*
  *
@@ -52,15 +50,8 @@
  */
 
 static HANDLE
-open_target_process_dup_handle(struct ipc_message_channel *imc)
+open_peer_process(struct ipc_message_channel *imc, DWORD flags)
 {
-	DWORD flags;
-	if (!GetNamedPipeInfo(imc->ipc_handle, &flags, NULL, NULL, NULL)) {
-		DWORD err = GetLastError();
-		IPC_ERROR(imc, "GetNamedPipeInfo(%p) failed: %lu %s", imc->ipc_handle, err, ipc_winerror(err));
-		return NULL;
-	}
-
 	ULONG pid;
 	if (flags & PIPE_SERVER_END) {
 		if (!GetNamedPipeClientProcessId(imc->ipc_handle, &pid)) {
@@ -112,7 +103,7 @@ ipc_send(struct ipc_message_channel *imc, const void *data, size_t size)
 		IPC_ERROR(imc, "WriteFile on pipe %p failed: %lu %s", imc->ipc_handle, err, ipc_winerror(err));
 		return XRT_ERROR_IPC_FAILURE;
 	}
-	return XRT_SUCCESS;
+	return len == size ? XRT_SUCCESS : XRT_ERROR_IPC_FAILURE;
 }
 
 xrt_result_t
@@ -124,7 +115,7 @@ ipc_receive(struct ipc_message_channel *imc, void *out_data, size_t size)
 		IPC_ERROR(imc, "ReadFile from pipe %p failed: %lu %s", imc->ipc_handle, err, ipc_winerror(err));
 		return XRT_ERROR_IPC_FAILURE;
 	}
-	return XRT_SUCCESS;
+	return len == size ? XRT_SUCCESS : XRT_ERROR_IPC_FAILURE;
 }
 
 
@@ -142,7 +133,49 @@ ipc_receive_handles(
 	if (rc != XRT_SUCCESS) {
 		return rc;
 	}
-	return ipc_receive(imc, out_handles, handle_count * sizeof(*out_handles));
+	// Read the whole message before acquiring any local handles. The sender
+	// owns requests until the RPC returns and replies until object destruction.
+	HANDLE remote[XRT_MAX_IPC_HANDLES];
+	DWORD bytes;
+	if (handle_count > XRT_MAX_IPC_HANDLES ||
+	    !ReadFile(imc->ipc_handle, remote, sizeof(remote), &bytes, NULL) || bytes % sizeof(HANDLE) != 0 ||
+	    bytes / sizeof(HANDLE) > handle_count) {
+		return XRT_ERROR_IPC_FAILURE;
+	}
+	// Requests carry an exact count. Replies can carry no handles on
+	// failure, or fewer than the advertised capacity on swapchain creation.
+	DWORD flags;
+	if (!GetNamedPipeInfo(imc->ipc_handle, &flags, NULL, NULL, NULL) ||
+	    ((flags & PIPE_SERVER_END) && bytes != handle_count * sizeof(HANDLE))) {
+		return XRT_ERROR_IPC_FAILURE;
+	}
+	if (bytes == 0) {
+		return XRT_SUCCESS;
+	}
+
+	HANDLE peer = open_peer_process(imc, flags);
+	if (!peer) {
+		return XRT_ERROR_IPC_FAILURE;
+	}
+	for (size_t i = 0; i < bytes / sizeof(HANDLE); ++i) {
+		if ((uintptr_t)remote[i] & 1) {
+			// Tagged legacy DXGI handles are shared as-is.
+			out_handles[i] = remote[i];
+		} else if (!DuplicateHandle(peer, remote[i], GetCurrentProcess(), &out_handles[i], 0, FALSE,
+		                            DUPLICATE_SAME_ACCESS)) {
+			DWORD err = GetLastError();
+			IPC_ERROR(imc, "DuplicateHandle failed: %lu %s", err, ipc_winerror(err));
+			for (size_t j = 0; j < i; ++j) {
+				if (!((uintptr_t)out_handles[j] & 1)) {
+					CloseHandle(out_handles[j]);
+				}
+			}
+			CloseHandle(peer);
+			return XRT_ERROR_IPC_FAILURE;
+		}
+	}
+	CloseHandle(peer);
+	return XRT_SUCCESS;
 }
 
 xrt_result_t
@@ -154,36 +187,9 @@ ipc_send_handles(
 		return xret;
 	}
 
-	if (!handle_count) {
-		return ipc_send(imc, nullptr, 0);
-	}
-
-	HANDLE target_process = open_target_process_dup_handle(imc);
-	if (!target_process) {
-		DWORD err = GetLastError();
-		IPC_ERROR(imc, "open_target_process_dup_handle failed: %lu %s", err, ipc_winerror(err));
-		return XRT_ERROR_IPC_FAILURE;
-	}
-
-	HANDLE current_process = GetCurrentProcess();
-	std::vector<HANDLE> v;
-	v.reserve(handle_count);
-	for (uint32_t i = 0; i < handle_count; i++) {
-		HANDLE handle;
-		if ((size_t)handles[i] & 1) {
-			// This handle cannot be duplicated.
-			handle = handles[i];
-		} else if (!DuplicateHandle(current_process, handles[i], target_process, &handle, 0, false,
-		                            DUPLICATE_SAME_ACCESS)) {
-			DWORD err = GetLastError();
-			IPC_ERROR(imc, "DuplicateHandle(%p) failed: %lu %s", handles[i], err, ipc_winerror(err));
-			CloseHandle(target_process);
-			return XRT_ERROR_IPC_FAILURE;
-		}
-		v.push_back(handle);
-	}
-	CloseHandle(target_process);
-	return ipc_send(imc, v.data(), v.size() * sizeof(*v.data()));
+	// The receiver duplicates from us. An interrupted write cannot orphan
+	// handles in a persistent service, even if the client dies mid-call.
+	return ipc_send(imc, handles, handle_count * sizeof(HANDLE));
 }
 
 

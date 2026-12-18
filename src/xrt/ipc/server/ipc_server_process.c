@@ -1032,8 +1032,10 @@ ipc_server_handle_client_connected(struct ipc_server *vs, xrt_ipc_handle_t ipc_h
 
 	os_mutex_lock(&vs->global_state.lock);
 
+#ifndef XRT_OS_WINDOWS
 	// Increment the connected client counter
 	vs->global_state.connected_client_count++;
+#endif
 
 	// A client connected, so we're no longer in a delayed exit state
 	// (The delay thread will still check the client count before exiting)
@@ -1072,7 +1074,15 @@ ipc_server_handle_client_connected(struct ipc_server *vs, xrt_ipc_handle_t ipc_h
 	}
 
 	if (it->state != IPC_THREAD_READY) {
+#ifdef XRT_OS_WINDOWS
+		// Only this accept loop can reuse the slot. common_shutdown still
+		// takes the global lock after marking the slot STOPPING.
+		os_mutex_unlock(&vs->global_state.lock);
+#endif
 		os_thread_join(&it->thread);
+#ifdef XRT_OS_WINDOWS
+		os_mutex_lock(&vs->global_state.lock);
+#endif
 		os_thread_destroy(&it->thread);
 		it->state = IPC_THREAD_READY;
 	}
@@ -1102,16 +1112,33 @@ ipc_server_handle_client_connected(struct ipc_server *vs, xrt_ipc_handle_t ipc_h
 	ics->plane_detection_xdev = NULL;
 
 	xrt_result_t xret = init_shm_and_instance_state(vs, ics);
+#ifdef XRT_OS_WINDOWS
+	if (xret == XRT_SUCCESS && os_thread_start(&it->thread, ipc_server_client_thread, (void *)ics) != 0) {
+		ipc_shmem_destroy((xrt_shmem_handle_t *)&ics->ism_handle, (void **)&vs->isms[cs_index],
+		                  sizeof(struct ipc_shared_memory));
+		xret = XRT_ERROR_IPC_FAILURE;
+	}
+#endif
 	if (xret != XRT_SUCCESS) {
+#ifdef XRT_OS_WINDOWS
+		ipc_message_channel_close((struct ipc_message_channel *)&ics->imc);
+		it->state = IPC_THREAD_READY;
+		ics->server_thread_index = -1;
+#endif
 
 		// Unlock when we are done.
 		os_mutex_unlock(&vs->global_state.lock);
 
-		U_LOG_E("Failed to allocate shared memory!");
+		U_LOG_E("Failed to initialize IPC client!");
 		return;
 	}
 
+#ifdef XRT_OS_WINDOWS
+	// Publish the connection only after both the mapping and thread exist.
+	vs->global_state.connected_client_count++;
+#else
 	os_thread_start(&it->thread, ipc_server_client_thread, (void *)ics);
+#endif
 
 	// Unlock when we are done.
 	os_mutex_unlock(&vs->global_state.lock);
@@ -1159,6 +1186,9 @@ ipc_server_main_common(const struct ipc_server_main_info *ismi,
 	U_LOG_CHK_ONLY_PRINT(log_level, xret, "init_all");
 	if (xret != XRT_SUCCESS) {
 		// Propagate the failure.
+#ifdef XRT_OS_WINDOWS
+		timeEndPeriod(1);
+#endif
 		callbacks->init_failed(xret, data);
 		u_debug_gui_stop(&s->debug_gui);
 		free(s);

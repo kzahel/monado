@@ -90,15 +90,6 @@ struct ipc_client_swapchain
 	struct ipc_client_compositor *icc;
 
 	uint32_t id;
-
-#ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE
-	/*!
-	 * Handle duplicated into this process by the service. Owned here, as
-	 * xrt_comp_create_semaphore documents: importing a Win32 handle into
-	 * Vulkan does not take it over.
-	 */
-	xrt_graphics_sync_handle_t handle;
-#endif
 };
 
 /*!
@@ -112,6 +103,15 @@ struct ipc_client_compositor_semaphore
 	struct ipc_client_compositor *icc;
 
 	uint32_t id;
+
+#ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_WIN32_HANDLE
+	/*!
+	 * Handle duplicated from the service. Owned here, as
+	 * xrt_comp_create_semaphore documents: importing a Win32 handle into
+	 * Vulkan does not take it over.
+	 */
+	xrt_graphics_sync_handle_t handle;
+#endif
 };
 
 
@@ -181,6 +181,14 @@ ipc_compositor_swapchain_destroy(struct xrt_swapchain *xsc)
 	// Can't return anything here, just continue.
 	IPC_CHK_ONLY_PRINT(icc->ipc_c, xret, "ipc_call_swapchain_destroy");
 
+#ifdef XRT_OS_WINDOWS
+	// Release images left over after a failed or partial import.
+	for (uint32_t i = 0; i < xsc->image_count; i++) {
+		if (!ics->base.images[i].is_dxgi_handle) {
+			u_graphics_buffer_unref(&ics->base.images[i].handle);
+		}
+	}
+#endif
 	free(xsc);
 }
 

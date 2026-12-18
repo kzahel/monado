@@ -26,7 +26,6 @@
 #include "util/u_misc.h"
 #include "util/u_debug.h"
 #include "util/u_trace_marker.h"
-#include "util/u_file.h"
 #include "util/u_windows.h"
 
 #include "shared/ipc_utils.h"
@@ -74,7 +73,7 @@ get_pipe_server_pid(const char *pipe_name)
 	    pipe_name,                                                                            //
 	    PIPE_ACCESS_DUPLEX,                                                                   //
 	    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS, //
-	    IPC_MAX_CLIENTS,                                                                      //
+	    IPC_MAX_CLIENTS + 2,                                                                  //
 	    IPC_BUF_SIZE,                                                                         //
 	    IPC_BUF_SIZE,                                                                         //
 	    0,                                                                                    //
@@ -133,10 +132,10 @@ create_pipe_instance(struct ipc_server_mainloop *ml, bool first)
 	}
 
 	ml->pipe_handle = CreateNamedPipeA( //
-	    ml->pipe_name,                  //
+	    IPC_PIPE_NAME,                  //
 	    dwOpenMode,                     //
 	    dwPipeMode,                     //
-	    IPC_MAX_CLIENTS,                //
+	    IPC_MAX_CLIENTS + 2,            //
 	    IPC_BUF_SIZE,                   //
 	    IPC_BUF_SIZE,                   //
 	    0,                              //
@@ -161,7 +160,7 @@ create_pipe_instance(struct ipc_server_mainloop *ml, bool first)
 		if (err == ERROR_ACCESS_DENIED && first) {
 			char path[MAX_PATH];
 			char *exe = get_current_process_name(path);
-			ULONG pid = get_pipe_server_pid(ml->pipe_name);
+			ULONG pid = get_pipe_server_pid(IPC_PIPE_NAME);
 			if (pid) {
 				U_LOG_E(
 				    "An existing process id %lu has the communication pipe already created. You likely "
@@ -179,32 +178,33 @@ create_pipe_instance(struct ipc_server_mainloop *ml, bool first)
 }
 
 static void
-create_another_pipe_instance(struct ipc_server *vs, struct ipc_server_mainloop *ml)
+replace_listener(struct ipc_server *vs, struct ipc_server_mainloop *ml, bool connected)
 {
+	// Keep the name continuously published, even if the client closed
+	// before accept. Reserve two instances beyond the active client limit
+	// for this handoff (the incoming pipe and its replacement).
+	HANDLE incoming = ml->pipe_handle;
 	if (!create_pipe_instance(ml, false)) {
+		CloseHandle(incoming);
 		ipc_server_handle_failure(vs);
+		return;
 	}
-}
+	if (!connected) {
+		CloseHandle(incoming);
+		return;
+	}
 
-static void
-handle_connected_client(struct ipc_server *vs, struct ipc_server_mainloop *ml)
-{
 	DWORD mode = PIPE_READMODE_MESSAGE | PIPE_WAIT;
-	BOOL bRet;
-
-	bRet = SetNamedPipeHandleState(ml->pipe_handle, &mode, nullptr, nullptr);
-	if (bRet) {
-		// Call into the generic client connected handling code.
-		ipc_server_handle_client_connected(vs, ml->pipe_handle);
-
-		// Create another pipe to wait on.
-		create_another_pipe_instance(vs, ml);
+	if (SetNamedPipeHandleState(incoming, &mode, nullptr, nullptr)) {
+		ipc_server_handle_client_connected(vs, incoming);
 		return;
 	}
 
 	DWORD err = GetLastError();
-	U_LOG_E("SetNamedPipeHandleState(PIPE_READMODE_MESSAGE | PIPE_WAIT) failed: %lu %s", err, ipc_winerror(err));
-	ipc_server_handle_failure(vs);
+	CloseHandle(incoming);
+	if (err != ERROR_NO_DATA && err != ERROR_BROKEN_PIPE && err != ERROR_PIPE_NOT_CONNECTED) {
+		U_LOG_E("SetNamedPipeHandleState failed: %lu %s", err, ipc_winerror(err));
+	}
 }
 
 
@@ -225,23 +225,15 @@ ipc_server_mainloop_poll(struct ipc_server *vs, struct ipc_server_mainloop *ml)
 		return;
 	}
 
-	if (!ml->pipe_handle) {
-		create_another_pipe_instance(vs, ml);
-	}
-	if (!ml->pipe_handle) {
-		return; // Errors already logged.
-	}
-
 	if (ConnectNamedPipe(ml->pipe_handle, nullptr)) {
-		DWORD err = GetLastError();
-		U_LOG_E("ConnectNamedPipe unexpected return TRUE treating as failure: %lu %s", err, ipc_winerror(err));
-		ipc_server_handle_failure(vs);
+		replace_listener(vs, ml, true);
 		return;
 	}
 
 	switch (DWORD err = GetLastError()) {
 	case ERROR_PIPE_LISTENING: return;
-	case ERROR_PIPE_CONNECTED: handle_connected_client(vs, ml); return;
+	case ERROR_NO_DATA: replace_listener(vs, ml, false); return;
+	case ERROR_PIPE_CONNECTED: replace_listener(vs, ml, true); return;
 	default:
 		U_LOG_E("ConnectNamedPipe failed: %lu %s", err, ipc_winerror(err));
 		ipc_server_handle_failure(vs);
@@ -255,26 +247,8 @@ ipc_server_mainloop_init(struct ipc_server_mainloop *ml, bool no_stdin)
 	IPC_TRACE_MARKER();
 
 	ml->pipe_handle = INVALID_HANDLE_VALUE;
-	ml->pipe_name = nullptr;
-
-	constexpr char pipe_prefix[] = "\\\\.\\pipe\\";
-	constexpr int prefix_len = sizeof(pipe_prefix) - 1;
-	char pipe_name[MAX_PATH + prefix_len];
-	snprintf(pipe_name, ARRAY_SIZE(pipe_name), pipe_prefix);
-
-	if (u_file_get_path_in_runtime_dir(XRT_IPC_MSG_SOCK_FILENAME, pipe_name + prefix_len, MAX_PATH) == -1) {
-		U_LOG_E("u_file_get_path_in_runtime_dir failed!");
-		return -1;
-	}
-
-	ml->pipe_name = _strdup(pipe_name);
-	if (ml->pipe_name == nullptr) {
-		U_LOG_E("_strdup(\"%s\") failed!", pipe_name);
-		goto err;
-	}
-
 	if (!create_pipe_instance(ml, true)) {
-		U_LOG_E("CreateNamedPipeA \"%s\" first instance failed, see above.", ml->pipe_name);
+		U_LOG_E("CreateNamedPipeA \"%s\" first instance failed, see above.", IPC_PIPE_NAME);
 		goto err;
 	}
 
@@ -291,12 +265,8 @@ ipc_server_mainloop_deinit(struct ipc_server_mainloop *ml)
 {
 	IPC_TRACE_MARKER();
 
-	if (ml->pipe_handle != INVALID_HANDLE_VALUE) {
+	if (ml->pipe_handle && ml->pipe_handle != INVALID_HANDLE_VALUE) {
 		CloseHandle(ml->pipe_handle);
 		ml->pipe_handle = INVALID_HANDLE_VALUE;
-	}
-	if (ml->pipe_name) {
-		free(ml->pipe_name);
-		ml->pipe_name = nullptr;
 	}
 }

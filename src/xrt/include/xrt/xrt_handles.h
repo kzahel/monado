@@ -355,12 +355,12 @@ typedef HANDLE xrt_graphics_buffer_handle_t;
 #define XRT_GRAPHICS_BUFFER_HANDLE_IS_WIN32_HANDLE 1
 
 /*!
- * Defined to indicate that the graphics buffer is consumed by the import into Vulkan
+ * Import adds a Vulkan reference. The caller must close NT handles.
+ * Legacy DXGI (KMT) handles are non-owning.
  *
  * @relates xrt_graphics_buffer_handle_t
- * @see XRT_GRAPHICS_BUFFER_HANDLE_REFERENCE_ADDED_BY_VULKAN_IMPORT
  */
-#define XRT_GRAPHICS_BUFFER_HANDLE_CONSUMED_BY_VULKAN_IMPORT 1
+#define XRT_GRAPHICS_BUFFER_HANDLE_REFERENCE_ADDED_BY_VULKAN_IMPORT 1
 
 /*!
  * Check whether a graphics buffer handle is valid.

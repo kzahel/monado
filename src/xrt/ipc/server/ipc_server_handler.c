@@ -1390,6 +1390,12 @@ ipc_handle_compositor_layer_sync(volatile struct ipc_client_state *ics,
 	IPC_TRACE_MARKER();
 
 	if (ics->xc == NULL) {
+#ifdef XRT_OS_WINDOWS
+		for (uint32_t i = 0; i < handle_count; i++) {
+			xrt_graphics_sync_handle_t tmp = handles[i];
+			u_graphics_sync_unref(&tmp);
+		}
+#endif
 		return XRT_ERROR_IPC_SESSION_NOT_CREATED;
 	}
 
@@ -1398,6 +1404,9 @@ ipc_handle_compositor_layer_sync(volatile struct ipc_client_state *ics,
 	// If we have one or more save the first handle.
 	if (handle_count >= 1) {
 		sync_handle = handles[0];
+#ifdef XRT_OS_WINDOWS
+		IPC_TRACE(ics->server, "Received Win32 fence");
+#endif
 	}
 
 	// Free all sync handles after the first one.
@@ -1419,6 +1428,11 @@ ipc_handle_compositor_layer_sync(volatile struct ipc_client_state *ics,
 	xrt_comp_layer_begin(ics->xc, &slot.data);
 
 	xrt_result_t xret = _update_layers(ics, &slot);
+#ifdef XRT_OS_WINDOWS
+	if (xret != XRT_SUCCESS) {
+		u_graphics_sync_unref(&sync_handle);
+	}
+#endif
 	IPC_CHK_AND_RET(ics->server, xret, "_update_layers");
 
 	xrt_comp_layer_commit(ics->xc, sync_handle);

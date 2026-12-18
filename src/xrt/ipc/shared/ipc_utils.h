@@ -18,6 +18,10 @@
 
 #ifdef XRT_OS_WINDOWS
 #include "util/u_windows.h"
+#include "xrt/xrt_config_build.h"
+
+// The pipe namespace is independent of each process's TEMP and XDG paths.
+#define IPC_PIPE_NAME "\\\\.\\pipe\\" XRT_IPC_MSG_SOCK_FILENAME
 #endif
 
 

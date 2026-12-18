@@ -361,9 +361,6 @@ struct ipc_server_mainloop
 	//! Named Pipe that we accept connections on.
 	HANDLE pipe_handle;
 
-	//! Name of the Pipe that we accept connections on.
-	char *pipe_name;
-
 	/*! @} */
 
 #define XRT_IPC_GOT_IMPL

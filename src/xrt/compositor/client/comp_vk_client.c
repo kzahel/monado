@@ -21,6 +21,10 @@
 
 // Prefixed with OXR since the only user right now is the OpenXR state tracker.
 DEBUG_GET_ONCE_LOG_OPTION(vulkan_log, "OXR_VULKAN_LOG", U_LOGGING_INFO)
+#ifdef XRT_OS_WINDOWS
+// Diagnostic path for exercising the opposite direction of IPC handle transfer.
+DEBUG_GET_ONCE_BOOL_OPTION(win32_fences, "OXR_VULKAN_WIN32_FENCES", false)
+#endif
 
 /*!
  * Down-cast helper.
@@ -163,6 +167,11 @@ static bool
 submit_semaphore(struct client_vk_compositor *c, xrt_result_t *out_xret)
 {
 #ifdef VK_KHR_timeline_semaphore
+#ifdef XRT_OS_WINDOWS
+	if (debug_get_bool_option_win32_fences()) {
+		return false;
+	}
+#endif
 	if (c->sync.xcsem == NULL) {
 		return false;
 	}
@@ -228,9 +237,10 @@ submit_fence(struct client_vk_compositor *c, xrt_result_t *out_xret)
 	 * An OPAQUE_WIN32 fence export has to wait for the fence before it can
 	 * be destroyed (see vk_create_and_submit_fence_native), so it would only
 	 * add a handle round trip to the queue-idle fallback. Use the fallback
-	 * directly; timeline semaphores are the asynchronous path on Windows.
+	 * directly unless testing fences. Timeline semaphores are asynchronous.
 	 */
-	bool sync_fence = false;
+	bool sync_fence = debug_get_bool_option_win32_fences() && vk->external.fence_win32_handle &&
+	                  vk->vkGetFenceWin32HandleKHR != NULL;
 #else
 #error "Need port to export fence sync handles"
 #endif
@@ -723,7 +733,7 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
 		ret = vk_create_image_from_native(vk, &xinfo, &xscn->images[i], &sc->base.images[i], &sc->mems[i]);
 
 		if (ret != VK_SUCCESS) {
-			return XRT_ERROR_VULKAN;
+			goto fail;
 		}
 
 		VK_NAME_IMAGE(vk, sc->base.images[i], "vk_image_collection image");
@@ -738,13 +748,13 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
 		ret = vk_cmd_pool_create_and_begin_cmd_buffer_locked(vk, &c->pool, flags, &sc->acquire[i]);
 		if (ret != VK_SUCCESS) {
 			vk_cmd_pool_unlock(&c->pool);
-			return XRT_ERROR_VULKAN;
+			goto fail;
 		}
 		VK_NAME_COMMAND_BUFFER(vk, sc->acquire[i], "client_vk_swapchain acquire command buffer");
 		ret = vk_cmd_pool_create_and_begin_cmd_buffer_locked(vk, &c->pool, flags, &sc->release[i]);
 		if (ret != VK_SUCCESS) {
 			vk_cmd_pool_unlock(&c->pool);
-			return XRT_ERROR_VULKAN;
+			goto fail;
 		}
 		VK_NAME_COMMAND_BUFFER(vk, sc->release[i], "client_vk_swapchain release command buffer");
 
@@ -814,13 +824,13 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
 		if (ret != VK_SUCCESS) {
 			VK_ERROR(vk, "vkEndCommandBuffer: %s", vk_result_string(ret));
 			vk_cmd_pool_unlock(&c->pool);
-			return XRT_ERROR_VULKAN;
+			goto fail;
 		}
 		ret = vk->vkEndCommandBuffer(sc->release[i]);
 		if (ret != VK_SUCCESS) {
 			VK_ERROR(vk, "vkEndCommandBuffer: %s", vk_result_string(ret));
 			vk_cmd_pool_unlock(&c->pool);
-			return XRT_ERROR_VULKAN;
+			goto fail;
 		}
 	}
 	vk_cmd_pool_unlock(&c->pool);
@@ -829,6 +839,12 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
 	*out_xsc = &sc->base.base;
 
 	return XRT_SUCCESS;
+
+fail:
+#ifdef XRT_OS_WINDOWS
+	client_vk_swapchain_destroy(&sc->base.base);
+#endif
+	return XRT_ERROR_VULKAN;
 }
 
 struct client_vk_compositor *

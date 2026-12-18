@@ -11,6 +11,9 @@
  */
 
 #include "util/u_misc.h"
+#ifdef XRT_OS_WINDOWS
+#include "util/u_handles.h"
+#endif
 #include "util/u_trace_marker.h"
 
 #include "server/ipc_server.h"
@@ -167,9 +170,21 @@ ipc_handle_swapchain_import(volatile struct ipc_client_state *ics,
 	uint32_t index = 0;
 
 	xret = validate_swapchain_state(ics, &index);
+#ifdef XRT_OS_WINDOWS
+	if (xret != XRT_SUCCESS || !ics->xc || handle_count > XRT_MAX_SWAPCHAIN_IMAGES) {
+		for (uint32_t i = 0; i < handle_count; i++) {
+			if (!((uintptr_t)handles[i] & 1)) {
+				xrt_graphics_buffer_handle_t tmp = handles[i];
+				u_graphics_buffer_unref(&tmp);
+			}
+		}
+		return XRT_ERROR_IPC_FAILURE;
+	}
+#else
 	if (xret != XRT_SUCCESS) {
 		return xret;
 	}
+#endif
 
 	struct xrt_image_native xins[XRT_MAX_SWAPCHAIN_IMAGES] = XRT_STRUCT_INIT;
 	for (uint32_t i = 0; i < handle_count; i++) {
@@ -189,6 +204,13 @@ ipc_handle_swapchain_import(volatile struct ipc_client_state *ics,
 	struct xrt_swapchain *xsc = NULL;
 	xret = xrt_comp_import_swapchain(ics->xc, info, xins, handle_count, &xsc);
 	if (xret != XRT_SUCCESS) {
+#ifdef XRT_OS_WINDOWS
+		for (uint32_t i = 0; i < handle_count; i++) {
+			if (!xins[i].is_dxgi_handle) {
+				u_graphics_buffer_unref(&xins[i].handle);
+			}
+		}
+#endif
 		return xret;
 	}
 

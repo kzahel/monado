@@ -324,6 +324,9 @@ ipc_instance_create(const struct xrt_instance_info *i_info, struct xrt_instance 
 
 	xret = ipc_client_connection_init(&ii->ipc_c, debug_get_log_option_ipc_log(), i_info);
 	if (xret != XRT_SUCCESS) {
+#ifdef XRT_OS_WINDOWS
+		timeEndPeriod(1);
+#endif
 #ifdef XRT_OS_ANDROID
 		android_instance_base_cleanup(&(ii->android), &(ii->base));
 #endif

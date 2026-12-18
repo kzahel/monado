@@ -28,6 +28,7 @@
 #include "util/u_truncate_printf.h"
 
 #include "shared/ipc_utils.h"
+#include "shared/ipc_shmem.h"
 #include "shared/ipc_protocol.h"
 #include "client/ipc_client_connection.h"
 
@@ -95,6 +96,9 @@ static HANDLE
 ipc_connect_pipe(struct ipc_connection *ipc_c, const char *pipe_name)
 {
 	HANDLE pipe_inst = CreateFileA(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	if (pipe_inst == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeA(pipe_name, 1000)) {
+		pipe_inst = CreateFileA(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	}
 	if (pipe_inst == INVALID_HANDLE_VALUE) {
 		DWORD err = GetLastError();
 		IPC_ERROR(ipc_c, "Connect to %s failed: %lu %s", pipe_name, err, ipc_winerror(err));
@@ -177,17 +181,7 @@ ipc_connect_pipe(struct ipc_connection *ipc_c, const char *pipe_name)
 static bool
 ipc_client_socket_connect(struct ipc_connection *ipc_c)
 {
-	const char pipe_prefix[] = "\\\\.\\pipe\\";
-#define prefix_len sizeof(pipe_prefix) - 1
-	char pipe_name[MAX_PATH + prefix_len];
-	snprintf(pipe_name, sizeof(pipe_name), "%s", pipe_prefix);
-
-	if (u_file_get_path_in_runtime_dir(XRT_IPC_MSG_SOCK_FILENAME, pipe_name + prefix_len, MAX_PATH) == -1) {
-		U_LOG_E("u_file_get_path_in_runtime_dir failed!");
-		return false;
-	}
-
-	HANDLE pipe_inst = ipc_connect_pipe(ipc_c, pipe_name);
+	HANDLE pipe_inst = ipc_connect_pipe(ipc_c, IPC_PIPE_NAME);
 	if (pipe_inst == INVALID_HANDLE_VALUE) {
 		return false;
 	}
@@ -196,6 +190,7 @@ ipc_client_socket_connect(struct ipc_connection *ipc_c)
 		DWORD err = GetLastError();
 		IPC_ERROR(ipc_c, "SetNamedPipeHandleState(PIPE_READMODE_MESSAGE | PIPE_WAIT) failed: %lu %s", err,
 		          ipc_winerror(err));
+		CloseHandle(pipe_inst);
 		return false;
 	}
 
@@ -387,6 +382,9 @@ ipc_client_connection_init(struct ipc_connection *ipc_c,
 #else
 	if (!ipc_client_socket_connect(ipc_c)) {
 #endif
+#ifdef XRT_OS_WINDOWS
+		IPC_ERROR(ipc_c, "OpenXR service unavailable on %s", IPC_PIPE_NAME);
+#else
 		IPC_ERROR(ipc_c,
 		          "Failed to connect to monado service process\n\n"
 		          "###\n"
@@ -398,6 +396,7 @@ ipc_client_connection_init(struct ipc_connection *ipc_c,
 		          "\"build-dir/src/xrt/targets/service/monado-service\"\n"
 		          "#\n"
 		          "###");
+#endif
 		os_mutex_destroy(&ipc_c->mutex);
 		return XRT_ERROR_IPC_FAILURE;
 	}
@@ -423,6 +422,11 @@ ipc_client_connection_init(struct ipc_connection *ipc_c,
 	return XRT_SUCCESS;
 
 err_fini:
+#ifdef XRT_OS_WINDOWS
+	if (ipc_c->ism_handle != XRT_SHMEM_HANDLE_INVALID) {
+		ipc_shmem_destroy(&ipc_c->ism_handle, (void **)&ipc_c->ism, sizeof(*ipc_c->ism));
+	}
+#endif
 	ipc_client_connection_fini(ipc_c);
 
 	return xret;

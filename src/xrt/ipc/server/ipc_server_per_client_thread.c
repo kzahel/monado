@@ -425,7 +425,6 @@ client_loop(volatile struct ipc_client_state *ics)
 		bret = ReadFile(ics->imc.ipc_handle, buf, sizeof(buf), &len, NULL);
 		if (!bret) {
 			pipe_print_get_last_error(ics, "ReadFile");
-			IPC_ERROR(ics->server, "ReadFile failed, disconnecting client.");
 			break;
 		}
 

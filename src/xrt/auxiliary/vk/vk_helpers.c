@@ -596,7 +596,13 @@ vk_create_image_from_native(struct vk_bundle *vk,
 	    __func__,                         // caller_name
 	    out_mem);                         // out_mem
 
-#if defined(XRT_GRAPHICS_BUFFER_HANDLE_CONSUMED_BY_VULKAN_IMPORT)
+#if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_WIN32_HANDLE)
+	// Vulkan references the payload but never consumes an NT handle.
+	// Legacy DXGI (KMT) handles have no CloseHandle ownership.
+	if (ret == VK_SUCCESS && !image_native->is_dxgi_handle) {
+		u_graphics_buffer_unref(&image_native->handle);
+	}
+#elif defined(XRT_GRAPHICS_BUFFER_HANDLE_CONSUMED_BY_VULKAN_IMPORT)
 	// We have consumed this fd now, make sure it's not freed again.
 	image_native->handle = XRT_GRAPHICS_BUFFER_HANDLE_INVALID;
 #elif defined(XRT_GRAPHICS_BUFFER_HANDLE_REFERENCE_ADDED_BY_VULKAN_IMPORT)

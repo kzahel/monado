@@ -23,6 +23,12 @@ header = '''// Copyright 2020-2023, Collabora, Ltd.
  */
 '''
 
+# Releases one received in-handle, keyed by handle type stem.
+UNREF_RECEIVED_HANDLE = {
+    'graphics_buffer': 'u_graphics_buffer_unref',
+    'graphics_sync': 'u_graphics_sync_unref',
+}
+
 
 def write_send_definition(f, call):
     """Write a ipc_send_CALLNAME_locked function."""
@@ -259,6 +265,9 @@ def generate_server_c(file, p):
     f.write(header.format(brief='Generated IPC server code', suffix='_server'))
     f.write('''
 #include "xrt/xrt_limits.h"
+#include "xrt/xrt_config_os.h"
+
+#include "util/u_handles.h"
 
 #include "shared/ipc_protocol.h"
 #include "shared/ipc_utils.h"
@@ -346,6 +355,24 @@ ipc_dispatch(volatile struct ipc_client_state *ics, ipc_command_t *ipc_command)
             write_result_handler(f, "receive_handle_result",
                                  indent="\t\t")
             f.write("\t\tif (_handle_msg.cmd != %s) {\n" % str(call.id))
+            # Windows requests carry an exact handle count and every
+            # handle is already duplicated into this process. Close them
+            # so a misbehaving client cannot leak handles in the server.
+            # Tagged (odd) DXGI buffer handles are shared as-is.
+            unref = UNREF_RECEIVED_HANDLE.get(call.in_handles.stem)
+            if unref is None:
+                raise RuntimeError("No release function for received " +
+                                   call.in_handles.typename)
+            f.write("#ifdef XRT_OS_WINDOWS\n")
+            f.write("\t\t\tfor (uint32_t i = 0; i < msg->%s; i++) {\n" %
+                    call.in_handles.count_arg_name)
+            f.write("\t\t\t\tif (!((uintptr_t)in_%s[i] & 1)) {\n" %
+                    call.in_handles.arg_name)
+            f.write("\t\t\t\t\t%s(&in_%s[i]);\n" %
+                    (unref, call.in_handles.arg_name))
+            f.write("\t\t\t\t}\n")
+            f.write("\t\t\t}\n")
+            f.write("#endif\n")
             f.write("\t\t\treturn XRT_ERROR_IPC_FAILURE;\n")
             f.write("\t\t}\n")
 

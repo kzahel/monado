@@ -1041,13 +1041,31 @@ ipc_server_handle_client_connected(struct ipc_server *vs, xrt_ipc_handle_t ipc_h
 	// (The delay thread will still check the client count before exiting)
 	vs->last_client_disconnect_ns = 0;
 
+	// Reap client threads that have already returned. Their join does not
+	// block, and it releases their thread handles before slots are reused.
+	for (uint32_t i = 0; i < IPC_MAX_CLIENTS; i++) {
+		struct ipc_thread *it = &vs->threads[i];
+		if (it->state == IPC_THREAD_STOPPING && it->finished) {
+			os_thread_join(&it->thread);
+			os_thread_destroy(&it->thread);
+			it->state = IPC_THREAD_READY;
+		}
+	}
+
 	// find the next free thread in our array (server_thread_index is -1)
-	// and have it handle this connection
+	// and have it handle this connection. Prefer an idle slot: reusing one
+	// whose old client thread is still stopping blocks this loop on a join.
 	for (uint32_t i = 0; i < IPC_MAX_CLIENTS; i++) {
 		volatile struct ipc_client_state *_cs = &vs->threads[i].ics;
-		if (_cs->server_thread_index < 0) {
+		if (_cs->server_thread_index >= 0) {
+			continue;
+		}
+		bool idle = vs->threads[i].state == IPC_THREAD_READY;
+		if (ics == NULL || idle) {
 			ics = _cs;
 			cs_index = i;
+		}
+		if (idle) {
 			break;
 		}
 	}
@@ -1088,6 +1106,7 @@ ipc_server_handle_client_connected(struct ipc_server *vs, xrt_ipc_handle_t ipc_h
 	}
 
 	it->state = IPC_THREAD_STARTING;
+	it->finished = false;
 
 	// Allocate a new ID, avoid zero.
 	uint32_t id = allocate_id_locked(vs);

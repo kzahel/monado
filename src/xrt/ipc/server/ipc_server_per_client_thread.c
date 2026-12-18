@@ -523,8 +523,15 @@ void *
 ipc_server_client_thread(void *_ics)
 {
 	volatile struct ipc_client_state *ics = (volatile struct ipc_client_state *)_ics;
+	struct ipc_server *s = ics->server;
+	struct ipc_thread *it = &s->threads[ics->server_thread_index];
 
 	client_loop(ics);
+
+	// Lets the accept loop join this thread without blocking.
+	os_mutex_lock(&s->global_state.lock);
+	it->finished = true;
+	os_mutex_unlock(&s->global_state.lock);
 
 	return NULL;
 }

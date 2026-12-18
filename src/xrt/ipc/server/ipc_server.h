@@ -229,6 +229,8 @@ struct ipc_thread
 {
 	struct os_thread thread;
 	volatile enum ipc_thread_state state;
+	//! Set under the global lock as the client thread's last action.
+	volatile bool finished;
 	volatile struct ipc_client_state ics;
 };
 

@@ -71,57 +71,50 @@ slot_adjust_single_image_use(struct xrt_swapchain *xsc, uint32_t image_index, bo
 }
 
 static void
-slot_adjust_image_uses(struct multi_layer_slot *slot, bool inc)
+layer_adjust_image_uses(struct multi_layer_entry *layer, bool inc)
 {
-	uint32_t layer_count = MIN(slot->layer_count, (uint32_t)ARRAY_SIZE(slot->layers));
-	for (uint32_t i = 0; i < layer_count; i++) {
-		struct multi_layer_entry *layer = &slot->layers[i];
-		switch (layer->data.type) {
-		case XRT_LAYER_PROJECTION: {
-			uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
-			for (uint32_t v = 0; v < views; v++) {
-				slot_adjust_single_image_use(layer->xscs[v], layer->data.proj.v[v].sub.image_index, inc);
+	switch (layer->data.type) {
+	case XRT_LAYER_PROJECTION: {
+		uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
+		for (uint32_t v = 0; v < views; v++) {
+			slot_adjust_single_image_use(layer->xscs[v], layer->data.proj.v[v].sub.image_index, inc);
+		}
+		break;
+	}
+	case XRT_LAYER_PROJECTION_DEPTH: {
+		uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
+		for (uint32_t v = 0; v < views; v++) {
+			slot_adjust_single_image_use(layer->xscs[v], layer->data.depth.v[v].sub.image_index, inc);
+			if (v + layer->data.view_count < ARRAY_SIZE(layer->xscs)) {
+				slot_adjust_single_image_use(layer->xscs[v + layer->data.view_count],
+				                             layer->data.depth.d[v].sub.image_index, inc);
 			}
-			break;
 		}
-		case XRT_LAYER_PROJECTION_DEPTH: {
-			uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
-			for (uint32_t v = 0; v < views; v++) {
-				slot_adjust_single_image_use(layer->xscs[v], layer->data.depth.v[v].sub.image_index, inc);
-				if (v + layer->data.view_count < ARRAY_SIZE(layer->xscs)) {
-					slot_adjust_single_image_use(layer->xscs[v + layer->data.view_count],
-					                             layer->data.depth.d[v].sub.image_index, inc);
-				}
-			}
-			break;
-		}
-		case XRT_LAYER_QUAD:
-			slot_adjust_single_image_use(layer->xscs[0], layer->data.quad.sub.image_index, inc);
-			break;
-		case XRT_LAYER_CUBE:
-			slot_adjust_single_image_use(layer->xscs[0], layer->data.cube.sub.image_index, inc);
-			break;
-		case XRT_LAYER_CYLINDER:
-			slot_adjust_single_image_use(layer->xscs[0], layer->data.cylinder.sub.image_index, inc);
-			break;
-		case XRT_LAYER_EQUIRECT1:
-			slot_adjust_single_image_use(layer->xscs[0], layer->data.equirect1.sub.image_index, inc);
-			break;
-		case XRT_LAYER_EQUIRECT2:
-			slot_adjust_single_image_use(layer->xscs[0], layer->data.equirect2.sub.image_index, inc);
-			break;
-		case XRT_LAYER_PASSTHROUGH: break;
-		}
+		break;
+	}
+	case XRT_LAYER_QUAD:
+		slot_adjust_single_image_use(layer->xscs[0], layer->data.quad.sub.image_index, inc);
+		break;
+	case XRT_LAYER_CUBE:
+		slot_adjust_single_image_use(layer->xscs[0], layer->data.cube.sub.image_index, inc);
+		break;
+	case XRT_LAYER_CYLINDER:
+		slot_adjust_single_image_use(layer->xscs[0], layer->data.cylinder.sub.image_index, inc);
+		break;
+	case XRT_LAYER_EQUIRECT1:
+		slot_adjust_single_image_use(layer->xscs[0], layer->data.equirect1.sub.image_index, inc);
+		break;
+	case XRT_LAYER_EQUIRECT2:
+		slot_adjust_single_image_use(layer->xscs[0], layer->data.equirect2.sub.image_index, inc);
+		break;
+	case XRT_LAYER_PASSTHROUGH: break;
 	}
 }
 
 static void
-slot_pin_image_uses(struct multi_layer_slot *slot)
+slot_pin_layer_image_uses(struct multi_layer_slot *slot, size_t layer_index)
 {
-	if (slot->image_uses_pinned) {
-		return;
-	}
-	slot_adjust_image_uses(slot, true);
+	layer_adjust_image_uses(&slot->layers[layer_index], true);
 	slot->image_uses_pinned = true;
 }
 
@@ -131,7 +124,10 @@ slot_unpin_image_uses(struct multi_layer_slot *slot)
 	if (!slot->image_uses_pinned) {
 		return;
 	}
-	slot_adjust_image_uses(slot, false);
+	uint32_t layer_count = MIN(slot->layer_count, (uint32_t)ARRAY_SIZE(slot->layers));
+	for (uint32_t i = 0; i < layer_count; i++) {
+		layer_adjust_image_uses(&slot->layers[i], false);
+	}
 	slot->image_uses_pinned = false;
 }
 
@@ -613,10 +609,14 @@ multi_compositor_end_session(struct xrt_compositor *xc)
 		mc->state.session_active = false;
 	}
 
-	// Release any delivered frame so its pinned swapchain images do not stay
-	// locked after the session ends and rendering stops.
+	// Wait for any in-flight wait thread and release all queued/delivered
+	// frames so pinned swapchain images do not stay locked after session end.
+	wait_for_wait_thread(mc);
+
 	os_mutex_lock(&mc->msc->list_and_timing_lock);
 	os_mutex_lock(&mc->slot_lock);
+	slot_clear_locked(mc, &mc->progress);
+	slot_clear_locked(mc, &mc->scheduled);
 	slot_clear_locked(mc, &mc->delivered);
 	os_mutex_unlock(&mc->slot_lock);
 	os_mutex_unlock(&mc->msc->list_and_timing_lock);
@@ -789,7 +789,9 @@ multi_compositor_layer_projection(struct xrt_compositor *xc,
                                   const struct xrt_layer_data *data)
 {
 	struct multi_compositor *mc = multi_compositor(xc);
-	(void)mc;
+	if (mc->progress.layer_count >= ARRAY_SIZE(mc->progress.layers)) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	size_t index = mc->progress.layer_count++;
 	mc->progress.layers[index].xdev = xdev;
@@ -797,6 +799,7 @@ multi_compositor_layer_projection(struct xrt_compositor *xc,
 		xrt_swapchain_reference(&mc->progress.layers[index].xscs[i], xsc[i]);
 	}
 	mc->progress.layers[index].data = *data;
+	slot_pin_layer_image_uses(&mc->progress, index);
 
 	return XRT_SUCCESS;
 }
@@ -809,6 +812,9 @@ multi_compositor_layer_projection_depth(struct xrt_compositor *xc,
                                         const struct xrt_layer_data *data)
 {
 	struct multi_compositor *mc = multi_compositor(xc);
+	if (mc->progress.layer_count >= ARRAY_SIZE(mc->progress.layers)) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	size_t index = mc->progress.layer_count++;
 	mc->progress.layers[index].xdev = xdev;
@@ -818,6 +824,7 @@ multi_compositor_layer_projection_depth(struct xrt_compositor *xc,
 		xrt_swapchain_reference(&mc->progress.layers[index].xscs[i + data->view_count], d_xsc[i]);
 	}
 	mc->progress.layers[index].data = *data;
+	slot_pin_layer_image_uses(&mc->progress, index);
 
 	return XRT_SUCCESS;
 }
@@ -829,11 +836,15 @@ multi_compositor_layer_quad(struct xrt_compositor *xc,
                             const struct xrt_layer_data *data)
 {
 	struct multi_compositor *mc = multi_compositor(xc);
+	if (mc->progress.layer_count >= ARRAY_SIZE(mc->progress.layers)) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	size_t index = mc->progress.layer_count++;
 	mc->progress.layers[index].xdev = xdev;
 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
 	mc->progress.layers[index].data = *data;
+	slot_pin_layer_image_uses(&mc->progress, index);
 
 	return XRT_SUCCESS;
 }
@@ -845,11 +856,15 @@ multi_compositor_layer_cube(struct xrt_compositor *xc,
                             const struct xrt_layer_data *data)
 {
 	struct multi_compositor *mc = multi_compositor(xc);
+	if (mc->progress.layer_count >= ARRAY_SIZE(mc->progress.layers)) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	size_t index = mc->progress.layer_count++;
 	mc->progress.layers[index].xdev = xdev;
 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
 	mc->progress.layers[index].data = *data;
+	slot_pin_layer_image_uses(&mc->progress, index);
 
 	return XRT_SUCCESS;
 }
@@ -861,11 +876,15 @@ multi_compositor_layer_cylinder(struct xrt_compositor *xc,
                                 const struct xrt_layer_data *data)
 {
 	struct multi_compositor *mc = multi_compositor(xc);
+	if (mc->progress.layer_count >= ARRAY_SIZE(mc->progress.layers)) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	size_t index = mc->progress.layer_count++;
 	mc->progress.layers[index].xdev = xdev;
 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
 	mc->progress.layers[index].data = *data;
+	slot_pin_layer_image_uses(&mc->progress, index);
 
 	return XRT_SUCCESS;
 }
@@ -877,11 +896,15 @@ multi_compositor_layer_equirect1(struct xrt_compositor *xc,
                                  const struct xrt_layer_data *data)
 {
 	struct multi_compositor *mc = multi_compositor(xc);
+	if (mc->progress.layer_count >= ARRAY_SIZE(mc->progress.layers)) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	size_t index = mc->progress.layer_count++;
 	mc->progress.layers[index].xdev = xdev;
 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
 	mc->progress.layers[index].data = *data;
+	slot_pin_layer_image_uses(&mc->progress, index);
 
 	return XRT_SUCCESS;
 }
@@ -893,11 +916,15 @@ multi_compositor_layer_equirect2(struct xrt_compositor *xc,
                                  const struct xrt_layer_data *data)
 {
 	struct multi_compositor *mc = multi_compositor(xc);
+	if (mc->progress.layer_count >= ARRAY_SIZE(mc->progress.layers)) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	size_t index = mc->progress.layer_count++;
 	mc->progress.layers[index].xdev = xdev;
 	xrt_swapchain_reference(&mc->progress.layers[index].xscs[0], xsc);
 	mc->progress.layers[index].data = *data;
+	slot_pin_layer_image_uses(&mc->progress, index);
 
 	return XRT_SUCCESS;
 }
@@ -1079,9 +1106,9 @@ multi_compositor_deliver_any_frames(struct multi_compositor *mc, int64_t display
 	}
 
 	if (time_is_greater_then_or_within_half_ms(display_time_ns, mc->scheduled.data.display_time_ns)) {
-		// Pin the incoming delivered frame before unpinning the outgoing one
-		// so an image referenced by both never transiently drops to use_count 0.
-		slot_pin_image_uses(&mc->scheduled);
+		// mc->scheduled already holds image-use pins transferred from
+		// mc->progress, so clearing the outgoing mc->delivered never
+		// transiently drops a shared image's use_count to 0.
 		slot_move_and_clear_locked(mc, &mc->delivered, &mc->scheduled);
 
 		int64_t frame_time_ns = mc->delivered.data.display_time_ns;

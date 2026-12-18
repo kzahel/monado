@@ -53,9 +53,39 @@ swapchain_acquire_image(struct xrt_swapchain *xsc, uint32_t *out_index)
 
 	VK_TRACE(sc->vk, "ACQUIRE_IMAGE");
 
-	// Returns negative on empty fifo.
-	int res = u_index_fifo_pop(&sc->fifo, out_index);
-	if (res >= 0) {
+	size_t count = (sc->fifo.end + U_MAX_FIFO_INDICES - sc->fifo.start) % U_MAX_FIFO_INDICES;
+	if (count == 0) {
+		return XRT_ERROR_NO_IMAGE_AVAILABLE;
+	}
+
+	// Prefer the oldest queued image that is not currently pinned by the
+	// compositor or multi-compositor so a pinned image at the FIFO head
+	// cannot stall forward progress while free images exist behind it.
+	for (size_t i = 0; i < count; i++) {
+		uint32_t idx = 0;
+		if (u_index_fifo_pop(&sc->fifo, &idx) < 0) {
+			return XRT_ERROR_NO_IMAGE_AVAILABLE;
+		}
+
+		bool in_use = false;
+		if (idx < xsc->image_count) {
+			os_mutex_lock(&sc->images[idx].use_mutex);
+			in_use = (sc->images[idx].use_count > 0);
+			os_mutex_unlock(&sc->images[idx].use_mutex);
+		}
+
+		if (!in_use) {
+			*out_index = idx;
+			return XRT_SUCCESS;
+		}
+
+		// Rotate skipped busy image to the tail; if all queued images are
+		// busy, rotating all `count` entries restores the original order.
+		u_index_fifo_push(&sc->fifo, idx);
+	}
+
+	// All queued images are currently in use: fall back to the original FIFO head.
+	if (u_index_fifo_pop(&sc->fifo, out_index) >= 0) {
 		return XRT_SUCCESS;
 	}
 	return XRT_ERROR_NO_IMAGE_AVAILABLE;

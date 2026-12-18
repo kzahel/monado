@@ -70,19 +70,25 @@ slot_adjust_single_image_use(struct xrt_swapchain *xsc, uint32_t image_index, bo
 	}
 }
 
+static inline uint32_t
+min_u32(uint32_t a, uint32_t b)
+{
+	return a < b ? a : b;
+}
+
 static void
 layer_adjust_image_uses(struct multi_layer_entry *layer, bool inc)
 {
 	switch (layer->data.type) {
 	case XRT_LAYER_PROJECTION: {
-		uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
+		uint32_t views = min_u32(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
 		for (uint32_t v = 0; v < views; v++) {
 			slot_adjust_single_image_use(layer->xscs[v], layer->data.proj.v[v].sub.image_index, inc);
 		}
 		break;
 	}
 	case XRT_LAYER_PROJECTION_DEPTH: {
-		uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
+		uint32_t views = min_u32(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
 		for (uint32_t v = 0; v < views; v++) {
 			slot_adjust_single_image_use(layer->xscs[v], layer->data.depth.v[v].sub.image_index, inc);
 			if (v + layer->data.view_count < ARRAY_SIZE(layer->xscs)) {
@@ -124,7 +130,7 @@ slot_unpin_image_uses(struct multi_layer_slot *slot)
 	if (!slot->image_uses_pinned) {
 		return;
 	}
-	uint32_t layer_count = MIN(slot->layer_count, (uint32_t)ARRAY_SIZE(slot->layers));
+	uint32_t layer_count = min_u32(slot->layer_count, (uint32_t)ARRAY_SIZE(slot->layers));
 	for (uint32_t i = 0; i < layer_count; i++) {
 		layer_adjust_image_uses(&slot->layers[i], false);
 	}

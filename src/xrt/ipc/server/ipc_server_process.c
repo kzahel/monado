@@ -1092,15 +1092,12 @@ ipc_server_handle_client_connected(struct ipc_server *vs, xrt_ipc_handle_t ipc_h
 	}
 
 	if (it->state != IPC_THREAD_READY) {
-#ifdef XRT_OS_WINDOWS
-		// Only this accept loop can reuse the slot. common_shutdown still
-		// takes the global lock after marking the slot STOPPING.
+		// Only this accept loop can reuse the slot. The stopping client
+		// thread still takes the global lock in common_shutdown and to set
+		// its finished flag, so never join it while holding the lock.
 		os_mutex_unlock(&vs->global_state.lock);
-#endif
 		os_thread_join(&it->thread);
-#ifdef XRT_OS_WINDOWS
 		os_mutex_lock(&vs->global_state.lock);
-#endif
 		os_thread_destroy(&it->thread);
 		it->state = IPC_THREAD_READY;
 	}

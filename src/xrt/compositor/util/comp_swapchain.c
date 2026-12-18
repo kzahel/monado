@@ -61,16 +61,19 @@ swapchain_acquire_image(struct xrt_swapchain *xsc, uint32_t *out_index)
 	return XRT_ERROR_NO_IMAGE_AVAILABLE;
 }
 
-static xrt_result_t
-swapchain_inc_image_use(struct xrt_swapchain *xsc, uint32_t index)
+xrt_result_t
+comp_swapchain_inc_image_use(struct xrt_swapchain *xsc, uint32_t index)
 {
 	struct comp_swapchain *sc = comp_swapchain(xsc);
 
+	if (index >= xsc->image_count) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
+
 	SWAPCHAIN_TRACE_BEGIN(swapchain_inc_image_use);
 
-	VK_TRACE(sc->vk, "%p INC_IMAGE %d (use %d)", (void *)sc, index, sc->images[index].use_count);
-
 	os_mutex_lock(&sc->images[index].use_mutex);
+	VK_TRACE(sc->vk, "%p INC_IMAGE %d (use %d)", (void *)sc, index, sc->images[index].use_count);
 	sc->images[index].use_count++;
 	os_mutex_unlock(&sc->images[index].use_mutex);
 
@@ -79,22 +82,30 @@ swapchain_inc_image_use(struct xrt_swapchain *xsc, uint32_t index)
 	return XRT_SUCCESS;
 }
 
-static xrt_result_t
-swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index)
+xrt_result_t
+comp_swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index)
 {
 	struct comp_swapchain *sc = comp_swapchain(xsc);
 
-	SWAPCHAIN_TRACE_BEGIN(swapchain_dec_image_use);
+	if (index >= xsc->image_count) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
-	VK_TRACE(sc->vk, "%p DEC_IMAGE %d (use %d)", (void *)sc, index, sc->images[index].use_count);
+	SWAPCHAIN_TRACE_BEGIN(swapchain_dec_image_use);
 
 	os_mutex_lock(&sc->images[index].use_mutex);
 
+	VK_TRACE(sc->vk, "%p DEC_IMAGE %d (use %d)", (void *)sc, index, sc->images[index].use_count);
+
 	assert(sc->images[index].use_count > 0 && "use count already 0");
+	if (sc->images[index].use_count == 0) {
+		os_mutex_unlock(&sc->images[index].use_mutex);
+		SWAPCHAIN_TRACE_END(swapchain_dec_image_use);
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
 
 	sc->images[index].use_count--;
 	if (sc->images[index].use_count == 0) {
-		os_mutex_unlock(&sc->images[index].use_mutex);
 		pthread_cond_broadcast(&sc->images[index].use_cond);
 	}
 
@@ -105,16 +116,20 @@ swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index)
 	return XRT_SUCCESS;
 }
 
-static xrt_result_t
-swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t index)
+xrt_result_t
+comp_swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t index)
 {
 	struct comp_swapchain *sc = comp_swapchain(xsc);
 
+	if (index >= xsc->image_count) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
+
 	SWAPCHAIN_TRACE_BEGIN(swapchain_wait_image);
 
-	VK_TRACE(sc->vk, "%p WAIT_IMAGE %d (use %d)", (void *)sc, index, sc->images[index].use_count);
-
 	os_mutex_lock(&sc->images[index].use_mutex);
+
+	VK_TRACE(sc->vk, "%p WAIT_IMAGE %d (use %d)", (void *)sc, index, sc->images[index].use_count);
 
 	if (sc->images[index].use_count == 0) {
 		VK_TRACE(sc->vk, "%p WAIT_IMAGE %d: NO WAIT", (void *)sc, index);
@@ -123,27 +138,38 @@ swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t ind
 		return XRT_SUCCESS;
 	}
 
+	if (timeout_ns <= 0) {
+		VK_TRACE(sc->vk, "%p WAIT_IMAGE %d (use %d): immediate timeout", (void *)sc, index,
+		         sc->images[index].use_count);
+		os_mutex_unlock(&sc->images[index].use_mutex);
+		SWAPCHAIN_TRACE_END(swapchain_wait_image);
+		return XRT_TIMEOUT;
+	}
+
 	// on windows pthread_cond_timedwait can not be used with monotonic time
 	int64_t start_wait_rt = os_realtime_get_ns();
 
-	int64_t end_wait_rt;
-	// don't wrap on big or indefinite timeout
-	if (start_wait_rt > INT64_MAX - timeout_ns) {
-		end_wait_rt = INT64_MAX;
-	} else {
-		end_wait_rt = start_wait_rt + timeout_ns;
-	}
+	// Use an untimed wait when timeout is infinite or would overflow int64_t.
+	bool infinite = (timeout_ns == INT64_MAX) || (start_wait_rt > INT64_MAX - timeout_ns);
+	int64_t end_wait_rt = infinite ? INT64_MAX : (start_wait_rt + timeout_ns);
 
 	struct timespec spec;
-	os_ns_to_timespec(end_wait_rt, &spec);
+	if (!infinite) {
+		os_ns_to_timespec(end_wait_rt, &spec);
+	}
 
 	VK_TRACE(sc->vk, "%p WAIT_IMAGE %d (use %d) start wait at: %" PRIu64 " (timeout at %" PRIu64 ")", (void *)sc,
 	         index, sc->images[index].use_count, start_wait_rt, end_wait_rt);
 
 	int ret = 0;
 	while (sc->images[index].use_count > 0) {
-		// use pthread_cond_timedwait to implement timeout behavior
-		ret = pthread_cond_timedwait(&sc->images[index].use_cond, &sc->images[index].use_mutex.mutex, &spec);
+		if (infinite) {
+			ret = pthread_cond_wait(&sc->images[index].use_cond, &sc->images[index].use_mutex.mutex);
+		} else {
+			// use pthread_cond_timedwait to implement timeout behavior
+			ret = pthread_cond_timedwait(&sc->images[index].use_cond, &sc->images[index].use_mutex.mutex,
+			                             &spec);
+		}
 
 		int64_t now_rt = os_realtime_get_ns();
 		double diff = time_ns_to_ms_f(now_rt - start_wait_rt);
@@ -164,7 +190,7 @@ swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t ind
 			continue;
 		}
 
-		if (ret == ETIMEDOUT) {
+		if (!infinite && ret == ETIMEDOUT) {
 			VK_TRACE(sc->vk, "%p WAIT_IMAGE %d (use %d): timeout at %" PRIu64 " after %fms", (void *)sc,
 			         index, sc->images[index].use_count, now_rt, diff);
 
@@ -230,9 +256,9 @@ set_common_fields(struct comp_swapchain *sc,
 {
 	sc->base.base.destroy = swapchain_destroy;
 	sc->base.base.acquire_image = swapchain_acquire_image;
-	sc->base.base.inc_image_use = swapchain_inc_image_use;
-	sc->base.base.dec_image_use = swapchain_dec_image_use;
-	sc->base.base.wait_image = swapchain_wait_image;
+	sc->base.base.inc_image_use = comp_swapchain_inc_image_use;
+	sc->base.base.dec_image_use = comp_swapchain_dec_image_use;
+	sc->base.base.wait_image = comp_swapchain_wait_image;
 	sc->base.base.release_image = swapchain_release_image;
 	sc->base.base.image_count = image_count;
 	sc->base.limited_unique_id = u_limited_unique_id_get();

@@ -61,8 +61,8 @@ swapchain_acquire_image(struct xrt_swapchain *xsc, uint32_t *out_index)
 	return XRT_ERROR_NO_IMAGE_AVAILABLE;
 }
 
-xrt_result_t
-comp_swapchain_inc_image_use(struct xrt_swapchain *xsc, uint32_t index)
+static xrt_result_t
+swapchain_inc_image_use(struct xrt_swapchain *xsc, uint32_t index)
 {
 	struct comp_swapchain *sc = comp_swapchain(xsc);
 
@@ -82,8 +82,8 @@ comp_swapchain_inc_image_use(struct xrt_swapchain *xsc, uint32_t index)
 	return XRT_SUCCESS;
 }
 
-xrt_result_t
-comp_swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index)
+static xrt_result_t
+swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index)
 {
 	struct comp_swapchain *sc = comp_swapchain(xsc);
 
@@ -116,8 +116,8 @@ comp_swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index)
 	return XRT_SUCCESS;
 }
 
-xrt_result_t
-comp_swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t index)
+static xrt_result_t
+swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t index)
 {
 	struct comp_swapchain *sc = comp_swapchain(xsc);
 
@@ -256,9 +256,9 @@ set_common_fields(struct comp_swapchain *sc,
 {
 	sc->base.base.destroy = swapchain_destroy;
 	sc->base.base.acquire_image = swapchain_acquire_image;
-	sc->base.base.inc_image_use = comp_swapchain_inc_image_use;
-	sc->base.base.dec_image_use = comp_swapchain_dec_image_use;
-	sc->base.base.wait_image = comp_swapchain_wait_image;
+	sc->base.base.inc_image_use = swapchain_inc_image_use;
+	sc->base.base.dec_image_use = swapchain_dec_image_use;
+	sc->base.base.wait_image = swapchain_wait_image;
 	sc->base.base.release_image = swapchain_release_image;
 	sc->base.base.image_count = image_count;
 	sc->base.limited_unique_id = u_limited_unique_id_get();

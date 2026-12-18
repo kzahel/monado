@@ -89,6 +89,7 @@ struct multi_layer_slot
 	uint32_t layer_count;
 	struct multi_layer_entry layers[MULTI_MAX_LAYERS];
 	bool active;
+	bool image_uses_pinned;
 };
 
 /*!

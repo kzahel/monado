@@ -213,32 +213,6 @@ comp_swapchain_shared_garbage_collect(struct comp_swapchain_shared *cscs);
  */
 
 /*!
- * Increment the compositor use count for a swapchain image.
- *
- * @ingroup comp_util
- */
-xrt_result_t
-comp_swapchain_inc_image_use(struct xrt_swapchain *xsc, uint32_t index);
-
-/*!
- * Decrement the compositor use count for a swapchain image and wake any waiters
- * when it reaches zero.
- *
- * @ingroup comp_util
- */
-xrt_result_t
-comp_swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index);
-
-/*!
- * Wait until a swapchain image's compositor use count reaches zero or the
- * timeout expires.
- *
- * @ingroup comp_util
- */
-xrt_result_t
-comp_swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t index);
-
-/*!
  * A compositor function that is implemented in the swapchain code.
  *
  * @ingroup comp_util

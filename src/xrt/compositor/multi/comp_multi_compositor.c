@@ -52,6 +52,89 @@ DEBUG_GET_ONCE_LOG_OPTION(app_frame_lag_level, "XRT_APP_FRAME_LAG_LOG_AS_LEVEL",
  */
 
 
+static void
+slot_adjust_single_image_use(struct xrt_swapchain *xsc, uint32_t image_index, bool inc)
+{
+	// Only pin swapchains with >= 2 images so 1-image static swapchains can
+	// never deadlock waiting for their sole image to become unpinned.
+	if (xsc == NULL || xsc->image_count < 2 || image_index >= xsc->image_count) {
+		return;
+	}
+	if (xsc->inc_image_use == NULL || xsc->dec_image_use == NULL) {
+		return;
+	}
+	if (inc) {
+		xrt_swapchain_inc_image_use(xsc, image_index);
+	} else {
+		xrt_swapchain_dec_image_use(xsc, image_index);
+	}
+}
+
+static void
+slot_adjust_image_uses(struct multi_layer_slot *slot, bool inc)
+{
+	uint32_t layer_count = MIN(slot->layer_count, (uint32_t)ARRAY_SIZE(slot->layers));
+	for (uint32_t i = 0; i < layer_count; i++) {
+		struct multi_layer_entry *layer = &slot->layers[i];
+		switch (layer->data.type) {
+		case XRT_LAYER_PROJECTION: {
+			uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
+			for (uint32_t v = 0; v < views; v++) {
+				slot_adjust_single_image_use(layer->xscs[v], layer->data.proj.v[v].sub.image_index, inc);
+			}
+			break;
+		}
+		case XRT_LAYER_PROJECTION_DEPTH: {
+			uint32_t views = MIN(layer->data.view_count, (uint32_t)XRT_MAX_VIEWS);
+			for (uint32_t v = 0; v < views; v++) {
+				slot_adjust_single_image_use(layer->xscs[v], layer->data.depth.v[v].sub.image_index, inc);
+				if (v + layer->data.view_count < ARRAY_SIZE(layer->xscs)) {
+					slot_adjust_single_image_use(layer->xscs[v + layer->data.view_count],
+					                             layer->data.depth.d[v].sub.image_index, inc);
+				}
+			}
+			break;
+		}
+		case XRT_LAYER_QUAD:
+			slot_adjust_single_image_use(layer->xscs[0], layer->data.quad.sub.image_index, inc);
+			break;
+		case XRT_LAYER_CUBE:
+			slot_adjust_single_image_use(layer->xscs[0], layer->data.cube.sub.image_index, inc);
+			break;
+		case XRT_LAYER_CYLINDER:
+			slot_adjust_single_image_use(layer->xscs[0], layer->data.cylinder.sub.image_index, inc);
+			break;
+		case XRT_LAYER_EQUIRECT1:
+			slot_adjust_single_image_use(layer->xscs[0], layer->data.equirect1.sub.image_index, inc);
+			break;
+		case XRT_LAYER_EQUIRECT2:
+			slot_adjust_single_image_use(layer->xscs[0], layer->data.equirect2.sub.image_index, inc);
+			break;
+		case XRT_LAYER_PASSTHROUGH: break;
+		}
+	}
+}
+
+static void
+slot_pin_image_uses(struct multi_layer_slot *slot)
+{
+	if (slot->image_uses_pinned) {
+		return;
+	}
+	slot_adjust_image_uses(slot, true);
+	slot->image_uses_pinned = true;
+}
+
+static void
+slot_unpin_image_uses(struct multi_layer_slot *slot)
+{
+	if (!slot->image_uses_pinned) {
+		return;
+	}
+	slot_adjust_image_uses(slot, false);
+	slot->image_uses_pinned = false;
+}
+
 /*!
  * Clear a slot, need to have the list_and_timing_lock held.
  */
@@ -62,6 +145,8 @@ slot_clear_locked(struct multi_compositor *mc, struct multi_layer_slot *slot)
 		int64_t now_ns = os_monotonic_get_ns();
 		u_pa_retired(mc->upa, slot->data.frame_id, now_ns);
 	}
+
+	slot_unpin_image_uses(slot);
 
 	for (size_t i = 0; i < slot->layer_count; i++) {
 		for (size_t k = 0; k < ARRAY_SIZE(slot->layers[i].xscs); k++) {
@@ -528,6 +613,14 @@ multi_compositor_end_session(struct xrt_compositor *xc)
 		mc->state.session_active = false;
 	}
 
+	// Release any delivered frame so its pinned swapchain images do not stay
+	// locked after the session ends and rendering stops.
+	os_mutex_lock(&mc->msc->list_and_timing_lock);
+	os_mutex_lock(&mc->slot_lock);
+	slot_clear_locked(mc, &mc->delivered);
+	os_mutex_unlock(&mc->slot_lock);
+	os_mutex_unlock(&mc->msc->list_and_timing_lock);
+
 	return XRT_SUCCESS;
 }
 
@@ -673,6 +766,12 @@ multi_compositor_layer_begin(struct xrt_compositor *xc, const struct xrt_layer_f
 	 * utilisation, if any.
 	 */
 	wait_for_wait_thread(mc);
+
+	if (mc->progress.active || mc->progress.layer_count > 0) {
+		os_mutex_lock(&mc->msc->list_and_timing_lock);
+		slot_clear_locked(mc, &mc->progress);
+		os_mutex_unlock(&mc->msc->list_and_timing_lock);
+	}
 
 	assert(mc->progress.layer_count == 0);
 	U_ZERO(&mc->progress);
@@ -980,6 +1079,9 @@ multi_compositor_deliver_any_frames(struct multi_compositor *mc, int64_t display
 	}
 
 	if (time_is_greater_then_or_within_half_ms(display_time_ns, mc->scheduled.data.display_time_ns)) {
+		// Pin the incoming delivered frame before unpinning the outgoing one
+		// so an image referenced by both never transiently drops to use_count 0.
+		slot_pin_image_uses(&mc->scheduled);
 		slot_move_and_clear_locked(mc, &mc->delivered, &mc->scheduled);
 
 		int64_t frame_time_ns = mc->delivered.data.display_time_ns;
